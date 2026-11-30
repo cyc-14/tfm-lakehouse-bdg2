@@ -51,7 +51,7 @@ anterior correspondía al 09/11/2026.
 | H04 | Selección reproducida desde los CSV locales con los mismos 16 edificios y el mismo orden | Contraste con el libro de trabajo, procedencia externa y cierre formal |
 | H05 | Transformación y publicación verificadas con sintéticos. Silver eléctrica e IQR conciliados con BDG2 real en [H06](hitos-6.md) | Cierre académico formal |
 | H06 | Validación técnica integrada con BDG2 real completada. Silver eléctrica, IQR, contexto y meteorología conciliados | Ratificación académica y pruebas sintéticas ampliadas de escalabilidad y resistencia |
-| H07 | Entradas Silver verificadas y punto de partida documentado | Aprobar fórmulas, cobertura y comparabilidad antes de implementar Gold |
+| H07 | Cuatro tablas Gold publicadas y conciliadas con BDG2 real. Energía, perfiles, sensibilidad IQR y parejas meteorológicas verificadas | Ratificación académica de la metodología |
 | H08 | Planificado; sin explotación implementada | Tareas y visualizaciones analíticas |
 | H09 | Planificado; sin recuperación integral entre capas | Diseño y pruebas integrales |
 | H10 | Planificado; sin benchmark validado | Protocolo y mediciones reproducibles |

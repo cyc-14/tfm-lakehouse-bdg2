@@ -584,6 +584,10 @@ def _publish_result(evidence_fd, result):
                 from tfm_lakehouse.silver.real_silver_workload import verify_result
 
                 record['real_silver'] = verify_result(fd, record)
+            if record['status'] == 'supervised_success' and result['configuration']['handler'] == launcher._REAL_GOLD_HANDLER:
+                from tfm_lakehouse.gold.workload import verify_result
+
+                record['real_gold'] = verify_result(fd, record)
         elif record['status'] == 'supervised_success':
             launcher._verify_probe_output(fd, result['configuration']['source'])
         work.check()
@@ -638,7 +642,8 @@ def run_supervised_child(evidence_fd, config, ticket):
     try:
         with ExitStack() as channels:
             parent, child = map(channels.enter_context, socket.socketpair())
-            extra = {'real_silver': config['real_silver']} if 'real_silver' in config else {}
+            real_key = launcher._REAL_SPARK_HANDLERS.get(config['handler'])
+            extra = {'real_silver': config[real_key]} if real_key else {}
             sampler = channels.enter_context(sampling.record_workload(
                 Path(config['root']), config['run_id'], evidence_fd, **extra))
             channels.enter_context(launcher._close_channel_on_failure(parent))

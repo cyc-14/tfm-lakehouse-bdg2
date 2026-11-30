@@ -257,7 +257,7 @@ def reserve(campaign, binding, run):
     return _reserve_destinations(grant, binding['approval_sha256'], run, mount)
 
 
-def _reserve_destinations(grant, digest, run, mount):
+def _reserve_destinations(grant, digest, run, mount, *, handler=supervisor._REAL_SILVER_HANDLER):
     paths = _destinations(grant)
     # Check both leaves by descriptor before creating either one.
     for path in paths.values():
@@ -280,7 +280,7 @@ def _reserve_destinations(grant, digest, run, mount):
                 identities[name] = _identity(fd)
                 if name == 'evidence':
                     supervisor._write_record(fd, 'reservation.json', {
-                        'handler': supervisor._REAL_SILVER_HANDLER, 'run': run,
+                        'handler': handler, 'run': run,
                         'approval_sha256': digest, 'status': 'reserved',
                     })
             finally:

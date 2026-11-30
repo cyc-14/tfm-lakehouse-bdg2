@@ -232,7 +232,7 @@ def _verify_cohort(frame, item, lineage, buildings):
              'Pinned Bronze metadata does not verify the approved electrical cohort')
 
 
-def _verify_grant(campaign, evidence_fd, configuration):
+def _verify_grant(campaign, evidence_fd, configuration, *, handler=supervisor._REAL_SILVER_HANDLER):
     ticket = supervisor._read_record(evidence_fd, 'launch.json')['ticket']
     identity = asdict(supervisor.read_process_identity(os.getpid()))
     digest = supervisor._digest(ticket)
@@ -240,11 +240,11 @@ def _verify_grant(campaign, evidence_fd, configuration):
     _REQUIRE(sys.flags.isolated == 1 and sys.flags.no_site == 1 and
              supervisor._ACTIVE_CHILD_GRANT.get() == digest and
              path == campaign.root / 'evidence' / configuration['run_id'] and
-             configuration['handler'] == supervisor._REAL_SILVER_HANDLER and
+             configuration['handler'] == handler and
              supervisor._same(ticket['configuration'], configuration) and
              supervisor._read_record(evidence_fd, 'child-identity.json') == {
                  'supervision': 'D46', 'identity': identity, 'ticket_sha256': digest,
-             }, 'Electrical Silver requires the cooperative child grant')
+             }, 'Real Spark requires the cooperative child grant')
 
 
 def prepare(campaign, evidence_fd, configuration):

@@ -223,6 +223,11 @@ def spark_probe(evidence_fd, configuration):
         from tfm_lakehouse.silver import real_silver_workload
 
         prepared = real_silver_workload.prepare(campaign, evidence_fd, configuration)
+    real_gold = configuration['handler'] == launcher._REAL_GOLD_HANDLER
+    if real_gold:
+        from tfm_lakehouse.gold.boundary import prepare
+
+        prepared = prepare(campaign, evidence_fd, configuration)
     profile_sha = launcher._digest(profile)
     event_dir = Path(profile['event_log'])
     os.mkdir(_EVENT_DIR, mode=0o700, dir_fd=evidence_fd)
@@ -257,8 +262,8 @@ def spark_probe(evidence_fd, configuration):
                 if (jvm.parent_pid != driver.pid or jvm.session_id != driver.session_id or
                         Path(os.readlink(f'/proc/{jvm.pid}/exe')).name != 'java'):
                     raise launcher.SupervisorError('Spark gateway identity differs')
-                if real_silver and _heap_values(spark.sparkContext._jvm)['maximum_bytes'] != 1024**3:
-                    raise launcher.SupervisorError('Electrical Silver requires the existing 1 GiB JVM heap')
+                if (real_silver or real_gold) and _heap_values(spark.sparkContext._jvm)['maximum_bytes'] != 1024**3:
+                    raise launcher.SupervisorError('Real Spark requires the existing 1 GiB JVM heap')
                 ready = time.monotonic_ns()
                 launcher._write_record(evidence_fd, 'spark-ready.json', {
                     'jvm': asdict(jvm), 'app_id': spark.sparkContext.applicationId,
@@ -284,6 +289,10 @@ def spark_probe(evidence_fd, configuration):
                         execute(spark, campaign, evidence_fd, configuration['run_id'], configuration['silver'])
                     if real_silver:
                         real_silver_workload.execute(spark, campaign, evidence_fd, configuration, prepared)
+                    if real_gold:
+                        from tfm_lakehouse.gold.workload import execute
+
+                        execute(spark, campaign, evidence_fd, configuration, prepared)
                     launcher._write_record(evidence_fd, 'spark-operation.json', {
                         'rows': len(rows), 'operation_ns': time.monotonic_ns() - operation,
                         'worker_probe_ns': probe_finished - operation,

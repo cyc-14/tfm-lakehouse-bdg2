@@ -25,18 +25,19 @@ parcial; el cierre formal de H05 está pendiente.
 [H06](docs/hitos-6.md) ha completado la validación técnica integrada con BDG2
 real. Silver eléctrica, IQR, contexto y meteorología disponen de
 publicaciones conciliadas y vinculadas a la misma instantánea Bronze.
-[H07](docs/hitos-7.md) recoge los datos de partida y las decisiones
-pendientes para los indicadores Gold.
+[H07](docs/hitos-7.md) documenta energía observada, perfiles nominales,
+intensidad por superficie y cobertura meteorológica con cuatro tablas Gold
+conciliadas con BDG2 real. La metodología está pendiente de ratificación
+académica conjunta.
 
 El [registro de hitos](docs/milestones.md) es la referencia del estado actual.
-Las pruebas habituales usan datos sintéticos. La publicación Silver e IQR
-con BDG2 real sigue pendiente. Los originales y sus salidas permanecen
-locales, fuera de Git; una carga Bronze no demuestra resultados energéticos.
+Las pruebas habituales usan datos sintéticos. Los originales y las
+publicaciones con BDG2 real se conservan localmente, fuera de Git.
 
 ## Organización del código
 
 El código se agrupa por responsabilidad en `src/tfm_lakehouse/ingestion/`,
-`selection/`, `comparison/` y `silver/`. La configuración, Spark y las
+`selection/`, `comparison/`, `silver/` y `gold/`. La configuración, Spark y las
 herramientas compartidas permanecen en la raíz del paquete. Las pruebas siguen
 la misma organización, con los fixtures comunes en `tests/fixtures/`.
 

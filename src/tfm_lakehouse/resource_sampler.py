@@ -407,7 +407,8 @@ class ResourceSampler:
             'temporary_filesystem': measure('tmp_filesystem', linux.temporary_filesystem),
         }
         if self.real_silver and self.real_silver['mode'] == 'real':
-            storage['scope']['campaign_tree'] = 'authorized_campaign_and_electrical_silver_destinations'
+            layer = 'gold' if self.real_silver.get('stage') == 'gold' else 'electrical_silver'
+            storage['scope']['campaign_tree'] = f'authorized_campaign_and_{layer}_destinations'
         work.check()
         finished = time.monotonic_ns()
         storage['finished_monotonic_ns'] = finished
