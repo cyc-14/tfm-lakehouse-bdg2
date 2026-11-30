@@ -367,8 +367,12 @@ class ResourceSampler:
             from tfm_lakehouse.silver.real_silver_boundary import checked_directory, _identity
 
             mount = linux._mount_id(self.root_fd)
-            for key, label in (('output', 'publication'), ('evidence', 'evidence')):
-                path = Path(self.real_silver[key])
+            destinations = {'evidence': self.real_silver['evidence']}
+            if 'output' in self.real_silver:
+                destinations['publication'] = self.real_silver['output']
+            destinations.update(self.real_silver.get('products', {}))
+            for label, target in destinations.items():
+                path = Path(target)
                 workspace._reject_submounts(path)
                 with checked_directory(path, mount) as fd:
                     if _identity(fd) != self.real_silver['reservations'][label]:

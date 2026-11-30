@@ -77,6 +77,22 @@ def enrich_synthetic_metadata(spark, config, silver_publication_id, workspace):
         condition = ~F.col(name).eqNullSafe(F.lit(value))
         mismatch = condition if mismatch is None else mismatch | condition
     iqr._require(not metadata.where(mismatch).limit(1).count(), "Metadata lineage differs")
+    result = enrich_verified_metadata(electricity, metadata)
+    original = result.select(*[F.col('`' + c.replace('`', '``') + '`') for c in electricity.columns])
+    iqr._require(not original.exceptAll(electricity).limit(1).count()
+                 and not electricity.exceptAll(original).limit(1).count(), "Electricity multiset differs")
+    quality = result.groupBy("building_id", "metadata_available", "metadata_sqm_status",
+                             "metadata_timezone_status", "metadata_site_id_status",
+                             "metadata_primaryspaceusage_status", "metadata_sub_primaryspaceusage_status").count().collect()
+    diagnostic["building_quality"] = [row.asDict() for row in quality]
+    iqr._require(iqr._fingerprint(config.table_path("metadata")) == fingerprint,
+                 "Metadata files changed")
+    iqr._stable_silver(identity, config)
+    return diagnostic, result
+
+
+def enrich_verified_metadata(electricity, metadata):
+    """Project metadata onto verified electrical occurrences with a left join."""
     selected = metadata.where(F.col("building_id").isin(*APPROVED_BUILDINGS))
     iqr._require(not selected.groupBy("building_id").count().where(F.col("count") > 1).limit(1).count(),
                  "Selected metadata keys are duplicated")
@@ -109,7 +125,7 @@ def enrich_synthetic_metadata(spark, config, silver_publication_id, workspace):
                    else F.when(~present, "missing_row").otherwise("missing_column"))
     zone_status = (F.when(~present, "missing_row") if "timezone" in metadata.columns
                    else F.when(~present, "missing_row").otherwise("missing_column"))
-    result = joined.select(*[F.col('`' + c.replace('`', '``') + '`') for c in electricity.columns],
+    return joined.select(*[F.col('`' + c.replace('`', '``') + '`') for c in electricity.columns],
         F.coalesce(F.col("metadata_available"), F.lit(False)).alias("metadata_available"),
         "metadata_site_id", text_status("site_id", "metadata_site_id"),
         "metadata_sqm_original", F.col("__metadata_area.value").alias("metadata_sqm_numeric"),
@@ -117,14 +133,3 @@ def enrich_synthetic_metadata(spark, config, silver_publication_id, workspace):
         "metadata_timezone", zone_status.otherwise(F.col("__metadata_zone")).alias("metadata_timezone_status") if "timezone" in metadata.columns else zone_status.alias("metadata_timezone_status"),
         "metadata_primaryspaceusage", text_status("primaryspaceusage", "metadata_primaryspaceusage"),
         "metadata_sub_primaryspaceusage", text_status("sub_primaryspaceusage", "metadata_sub_primaryspaceusage"))
-    original = result.select(*[F.col('`' + c.replace('`', '``') + '`') for c in electricity.columns])
-    iqr._require(not original.exceptAll(electricity).limit(1).count()
-                 and not electricity.exceptAll(original).limit(1).count(), "Electricity multiset differs")
-    quality = result.groupBy("building_id", "metadata_available", "metadata_sqm_status",
-                             "metadata_timezone_status", "metadata_site_id_status",
-                             "metadata_primaryspaceusage_status", "metadata_sub_primaryspaceusage_status").count().collect()
-    diagnostic["building_quality"] = [row.asDict() for row in quality]
-    iqr._require(iqr._fingerprint(config.table_path("metadata")) == fingerprint,
-                 "Metadata files changed")
-    iqr._stable_silver(identity, config)
-    return diagnostic, result

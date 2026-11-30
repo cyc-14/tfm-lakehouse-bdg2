@@ -2,8 +2,11 @@
 
 **Estado:** resistencia y regresión segmentada superadas en su alcance
 original. Las ampliaciones meteorológicas tienen verificación sintética enfocada.
-Las fuentes locales y un snapshot Bronze real se han verificado. La validación
-real de Silver y la ratificación académica siguen pendientes. **Responsabilidad:** Irantzu valida significados y
+La validación funcional e integrada con BDG2 real ha superado la
+conciliación de Silver eléctrica, IQR, contexto y meteorología. Quedan
+pendientes la ratificación académica conjunta y las pruebas sintéticas
+ampliadas de escalabilidad y resistencia.
+**Responsabilidad:** Irantzu valida significados y
 uniones; Carlos implementa y verifica la integración. **Objetivos:** OE3,
 OE4. **Requisito previo:** Silver eléctrica aceptada en H05.
 
@@ -26,12 +29,14 @@ incluidos los nulos y las cuatro columnas de linaje. La igualdad en
 orden físico comprobó también la multiplicidad. El contraste se
 realizó sin Spark y se limita a las versiones y huellas verificadas.
 
-El supervisor incorpora una carga para Silver eléctrica vinculada a la
-instantánea auditada y a una autorización de ejecución única. Verifica la
+El supervisor enlaza cada etapa de Silver a la instantánea auditada y a
+sus dependencias verificadas. Verifica la
 autorización en el proceso lanzador y en el hijo, comprueba las 13 huellas
 antes de iniciar la JVM y reserva las salidas de forma exclusiva. Spark
-lee los Parquet exactos de electricidad y metadatos. Los archivos de
-meteorología quedan vinculados por sus huellas.
+lee los Parquet exactos de las versiones verificadas. El flujo calcula IQR a
+partir de la publicación eléctrica y vincula las capturas contextuales y
+meteorológicas a las publicaciones que las alimentan. Cada producto conserva
+su propia transacción Delta y se comprueba por lectura de la versión publicada.
 
 La publicación usa la transformación `h05.3-v1` y la cohorte de
 [H04](hitos-4.md). Una referencia independiente generada desde el CSV
@@ -43,11 +48,59 @@ entrada deben mantenerse estables. Linux restringe las escrituras del
 proceso y sus descendientes a los destinos reservados y al espacio de
 trabajo.
 
-La integración con archivos inventados concilió 32 posiciones, incluidas
-filas repetidas, publicó la versión Delta 0 y confirmó el cierre de los
-procesos supervisados. La publicación con BDG2 sigue pendiente. Se
-esperan 280.704 posiciones eléctricas, incluidas las 352 ausencias
-observadas en la auditoría.
+La integración focalizada con archivos inventados concilió 96 posiciones y
+verificó IQR, contexto, meteorología y sus capturas. La asociación por sitio
+acota los candidatos a horas nominales contiguas y conserva el filtro de
+distancia, el desempate y el rechazo de duplicados. La sensibilidad reutiliza
+la clave más cercana elegida con la tolerancia máxima. La comparación exacta
+de las salidas confirmó la equivalencia en la prueba focalizada.
+
+Silver eléctrica publicó Delta v0 y concilió 280.704 posiciones y 19 campos
+frente al CSV. En los 16 edificios se verificaron 280.352 valores finitos,
+352 ausencias, 6.114 ceros y 280.704 etiquetas nominales válidas. Cada
+edificio conservó 17.544 posiciones.
+
+El supervisor detuvo el primer cálculo IQR al perder la información de
+cgroup de un descendiente durante la revalidación. La corrección exige
+confirmar la salida de la instancia con su `pidfd`, conserva las medidas de
+los ancestros y vuelve a comprobar los supervivientes. La pérdida de cobertura,
+la reutilización del PID y la pérdida del líder siguen obligando a parar.
+La prueba focalizada reproduce una salida real de Linux durante ese intervalo.
+
+La continuación reutilizó Silver eléctrica y completó IQR, contexto y
+meteorología en tres sesiones supervisadas independientes. Cada etapa
+publicó un commit y verificó la lectura Delta v0. Las dos capturas tienen
+identidad y commit propios. La conciliación de las proyecciones confirmó
+que las 280.704 posiciones conservaron valores, calidad, linaje y
+multiplicidad hasta meteorología. Las huellas de origen se mantuvieron.
+
+- IQR aceptó los 16 edificios por separado y verificó cuartiles, límites
+  y clasificaciones con un cálculo racional independiente. Registró 5.909
+  atípicos entre 280.352 posiciones elegibles, 4.296 inferiores y 1.613
+  superiores. El primer commit IQR, que quedó inconcluso, se conservó.
+- Contexto encontró metadatos y superficie válida en los 16 edificios de
+  Bull, Fox, Peacock y Robin. El entorno resolvió la zona de Robin para
+  tres edificios. Las etiquetas declaradas en los otros 13 edificios
+  quedaron con estado de zona desconocida para ese entorno. Se conservaron
+  todas las etiquetas y se mantuvo la interpretación nominal.
+- Meteorología asoció 280.433 posiciones exactas de 280.704, el 99,90 %.
+  Rechazó 32 posiciones por claves duplicadas con valores conflictivos y
+  dejó 239 sin observación. Las asociaciones válidas tuvieron diferencia
+  de cero segundos. Se midió cobertura mensual por edificio y sitio y
+  se diagnosticaron las ocho variables. Los resultados a 0, 900 y 1.800
+  segundos coincidieron. A 3.600 segundos hubo 280.641 asociaciones.
+  La publicación conserva la tolerancia de 1.800 segundos.
+
+| Etapa | Duración supervisada (s) | RSS pico (GiB) | Jobs / etapas ejecutadas / tareas |
+| --- | ---: | ---: | ---: |
+| IQR | 30,75 | 1,66 | 58 / 59 / 101 |
+| Contexto | 59,72 | 2,00 | 86 / 85 / 153 |
+| Meteorología | 121,16 | 3,04 | 128 / 127 / 236 |
+
+Las tres JVM completaron el cierre y el supervisor confirmó la recogida de
+todos los procesos. Meteorología registró 770.050.453 bytes de derrame a
+disco. IQR y contexto registraron cero. Los resultados caracterizan las
+sesiones observadas en el entorno local.
 
 La auditoría registró dos claves meteorológicas duplicadas por
 emplazamiento en Bull, Fox, Peacock y Robin. La interpretación temporal de
@@ -59,11 +112,9 @@ Las superficies del CSV y de la memoria son, respectivamente, 5.842,9 y
 `Fox_lodging_Wallace`, y 4.188,6 y 4.188,8 m² para
 `Bull_lodging_Danielle`. Las diferencias no cambian la cohorte.
 
-La validación continúa por Silver eléctrica, IQR, contexto y
-meteorología, seguida de comprobaciones integradas proporcionadas.
-Las pruebas sintéticas preventivas de esas capas y los escenarios
-opcionales de estrés quedan aplazados. Los controles integrados
-pendientes se reevaluarán con evidencia de ejecución.
+La conciliación integrada establece el punto de partida técnico de
+[H07](hitos-7.md). Las pruebas sintéticas preventivas pendientes y los
+escenarios opcionales de estrés quedan aplazados.
 
 `diagnose_synthetic_metadata(spark, config, silver_publication_id, workspace)`,
 en `tfm_lakehouse.silver.metadata_diagnostics`, verifica la Silver explícita y
@@ -922,15 +973,18 @@ validación real requiere autorización y rutas revisadas por separado.
 
 ## Criterios de aceptación
 
-- [ ] Claves y cardinalidades se justifican y se prueban también con casos
+Las casillas reflejan la verificación técnica del alcance ensayado. La
+ratificación académica conjunta sigue pendiente.
+
+- [x] Claves y cardinalidades se justifican y se prueban también con casos
       negativos.
-- [ ] No se pierden ni multiplican observaciones eléctricas de forma
-      involuntaria.
-- [ ] Unidades y semántica horaria de meteorología verificadas; lo
-      desconocido no se convierte silenciosamente a UTC ni a otra unidad.
-- [ ] La cobertura de correspondencias válidas y no válidas se registra
+- [x] Se conservan las observaciones eléctricas y su multiplicidad.
+- [x] La asociación aplica el contrato horario nominal y mantiene
+      la representación original y los estados de disponibilidad.
+- [x] La cobertura de correspondencias válidas y no válidas se registra
       por fuente, emplazamiento y periodo.
-- [ ] Gold puede distinguir información contextual presente y ausente.
+- [x] Silver ofrece estados explícitos para distinguir información
+      contextual presente y ausente en los indicadores Gold.
 
 ## Issues de GitHub propuestos
 
@@ -941,6 +995,6 @@ validación real requiere autorización y rutas revisadas por separado.
 
 ## Límites y condición de avance
 
-No forzar la unión meteorológica para completar una representación de la
-arquitectura ni atribuir causalidad a una correspondencia por emplazamiento.
-H07 podrá avanzar sin meteorología si ambos autores aprueban esa limitación.
+La asociación por emplazamiento y hora nominal permite estudiar relaciones
+descriptivas entre las series. El paso a Gold requiere aprobar fórmulas,
+denominadores y criterios de comparabilidad.

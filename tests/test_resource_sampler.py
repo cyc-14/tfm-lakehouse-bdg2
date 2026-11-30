@@ -7,6 +7,8 @@ import json
 import math
 import os
 from pathlib import Path, PurePosixPath
+import subprocess
+import sys
 from threading import Event
 from types import SimpleNamespace
 import uuid
@@ -186,6 +188,81 @@ def test_cgroup_nested_limits_each_use_own_denominator(
     assert system['scope'] == 'shared_system'
     assert cgroup['scope'] == 'shared_cgroup_hierarchies'
     assert effective == max(.8, child_ratio or 0)
+
+
+def test_pidfd_confirms_real_exit_during_cgroup_recheck(tmp_path, monkeypatch):
+    root = control(tmp_path / 'cgroups', **{'cgroup.controllers': 'memory'})
+    control(root / 'batch', **{'memory.current': 85, 'memory.max': 100})
+    memberships = simulate_cgroup(monkeypatch, root, 2, '/batch')
+    tracker = linux.ProcessTracker()
+    with subprocess.Popen([sys.executable, '-c', 'import os; os.read(0, 1)'],
+                          stdin=subprocess.PIPE) as proc:
+        child = supervisor.read_process_identity(proc.pid)
+        fd = supervisor._optional_pidfd(proc.pid)
+        if fd is None:
+            proc.stdin.close()
+            pytest.skip('Linux pidfd unavailable')
+        tracker.members[child.pid] = (child, fd)
+
+        def recheck(pid):
+            if pid == child.pid:
+                proc.stdin.close()
+                assert proc.wait(timeout=2) == 0
+                Path(f'/proc/{pid}/cgroup').read_bytes()
+            return GROUP
+
+        monkeypatch.setattr(linux, '_membership', recheck)
+        monkeypatch.setattr(linux, 'system_memory', lambda: (MEMORY, []))
+        recorder = sampler.ResourceSampler(None, None, None)
+        recorder.identity = LEADER
+        recorder.members = tracker
+        failures = []
+        try:
+            _, memory, fraction = recorder._memory({**memberships, child: GROUP}, failures)
+        finally:
+            tracker.close()
+    assert failures == []
+    assert fraction == .85
+    assert {item['path'] for item in memory['groups']} == {'/batch', '/'}
+    assert tracker.events == [{'pid': child.pid, 'start_ticks': child.start_ticks,
+                               'kind': 'exited_during_cgroup_recheck'}]
+
+
+@pytest.mark.parametrize('fault', ['unconfirmed', 'reused', 'same_tick_live',
+                                     'different_identity', 'survivor_moved'])
+def test_cgroup_recheck_keeps_ambiguous_exit_or_survivor_loss_invalid(tmp_path, monkeypatch, fault):
+    root = control(tmp_path / 'cgroups', **{'cgroup.controllers': 'memory'})
+    control(root / 'batch', **{'memory.current': 20, 'memory.max': 100})
+    memberships = simulate_cgroup(monkeypatch, root, 2, '/batch')
+    child = replace(LEADER, pid=102)
+    tracker = linux.ProcessTracker()
+    retained = replace(child, start_ticks=0) if fault == 'different_identity' else child
+    tracker.members[child.pid] = (retained, 22)
+    monkeypatch.setattr(supervisor, '_pidfd_exited', lambda fd: fd == 22 and fault != 'unconfirmed')
+
+    def membership(pid):
+        if pid == child.pid:
+            raise FileNotFoundError(errno.ENOENT, 'injected')
+        return (2, PurePosixPath('/different')) if fault == 'survivor_moved' else GROUP
+
+    def proc_stat(pid):
+        assert pid == child.pid
+        if fault == 'reused':
+            return replace(child, start_ticks=child.start_ticks + 1), process_fields()
+        if fault == 'same_tick_live':
+            return child, process_fields()
+        raise FileNotFoundError(errno.ENOENT, 'injected')
+
+    monkeypatch.setattr(linux, '_membership', membership)
+    monkeypatch.setattr(supervisor, '_process_stat', proc_stat)
+    monkeypatch.setattr(linux, 'system_memory', lambda: (MEMORY, []))
+    recorder = sampler.ResourceSampler(None, None, None)
+    recorder.identity = LEADER
+    recorder.members = tracker
+    failures = []
+    _, _, fraction = recorder._memory({**memberships, child: GROUP}, failures)
+    assert fraction is None
+    assert [item['pid'] for item in failures] == [LEADER.pid if fault == 'survivor_moved' else child.pid]
 
 
 def test_partial_mount_never_reads_its_parent(tmp_path, monkeypatch):

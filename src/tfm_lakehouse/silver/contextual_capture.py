@@ -67,12 +67,7 @@ def create(spark, config, root, namespace_path, capture_id, owner_id, parent, vi
     folder = namespace_path / capture_id
     silver._no_links(folder)
     iqr._require(not folder.exists(), 'Contextual capture already reserved')
-    iqr._require(not set(_FIELDS).intersection(view.columns), 'Reserved capture field exists')
-    zone = F.udf(identity._controlled_zone, identity._ZONE_EVIDENCE)(F.col('metadata_timezone'))
-    z = view.withColumn('__h06_capture_zone', zone)
-    measured = z.select(*[F.col('`' + c.replace('`', '``') + '`') for c in view.columns],
-                        *[F.col('__h06_capture_zone.' + part).alias(name) for part, name in
-                          zip(('status', 'resource', 'sha256'), _FIELDS)])
+    measured = measure_timezones(view)
     intent = {'contract_version': 1, 'capture_id': capture_id, 'owner_id': owner_id,
               'contextual_intent': parent, 'logical_schema': measured.schema.jsonValue()}
     folder.mkdir()
@@ -82,6 +77,16 @@ def create(spark, config, root, namespace_path, capture_id, owner_id, parent, vi
     result, _ = verify(spark, config, root, folder, capture_id, owner_id, parent, complete=False)
     _exclusive_json(folder / 'completed.json', result)
     return result
+
+
+def measure_timezones(view):
+    """Attach the worker's exact timezone resource to contextual occurrences."""
+    iqr._require(not set(_FIELDS).intersection(view.columns), 'Reserved capture field exists')
+    zone = F.udf(identity._controlled_zone, identity._ZONE_EVIDENCE)(F.col('metadata_timezone'))
+    z = view.withColumn('__h06_capture_zone', zone)
+    return z.select(*[F.col('`' + c.replace('`', '``') + '`') for c in view.columns],
+                        *[F.col('__h06_capture_zone.' + part).alias(name) for part, name in
+                          zip(('status', 'resource', 'sha256'), _FIELDS)])
 
 
 def verify(spark, config, root, folder, capture_id, owner_id, parent, *, complete=True):

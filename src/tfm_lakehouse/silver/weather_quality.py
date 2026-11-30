@@ -29,7 +29,7 @@ def _dimensions(scope):
             else ["metadata_site_id", "__period"])
 
 
-def _groups(frame, scope):
+def _groups(frame, scope, extra_dimensions=()):
     status = F.col("weather_association_status")
     associated = status == "associated_unique"
     eligible = status.isin("associated_unique", "missing_observation", "duplicate_identical",
@@ -39,7 +39,7 @@ def _groups(frame, scope):
     weather_key = F.struct("metadata_site_id", "weather_timestamp_original")
     def count(condition):
         return F.sum(F.when(condition, 1).otherwise(0)).cast("long")
-    grouped = frame.groupBy(*_dimensions(scope)).agg(
+    grouped = frame.groupBy(*_dimensions(scope), *extra_dimensions).agg(
         F.count(F.lit(1)).alias("electrical_rows"), count(eligible).alias("eligible_rows"),
         count(status == "missing_site").alias("missing_site_rows"),
         count(status == "invalid_site").alias("invalid_site_rows"),
@@ -79,10 +79,10 @@ def _groups(frame, scope):
                         else F.lit(None).cast("string")))
 
 
-def _coverage(frame):
+def _coverage(frame, extra_dimensions=()):
     frame = _period(frame)
-    building = _groups(frame, "building")
-    site = _groups(frame, "site")
+    building = _groups(frame, "building", extra_dimensions)
+    site = _groups(frame, "site", extra_dimensions)
     return building.unionByName(site)
 
 
@@ -132,10 +132,27 @@ def _variables(frame):
     return outputs[0].unionByName(outputs[1])
 
 
-def _sensitivity(context, weather):
-    reports = [_coverage(_associate(context, weather, tolerance_seconds=seconds))
-               .withColumn("tolerance_seconds", F.lit(seconds)) for seconds in TOLERANCES]
-    combined = reduce(lambda left, right: left.unionByName(right), reports)
+def _sensitivity(context, weather, *, bounded_candidates=False):
+    if bounded_candidates:
+        # A nearest key chosen at the maximum tolerance remains the nearest
+        # at any smaller tolerance that includes it, even if it is duplicated.
+        maximum = _associate(context, weather, tolerance_seconds=max(TOLERANCES), bounded_candidates=True)
+        reduced = maximum.select(
+            'building_id', 'metadata_site_id', 'timestamp_original', 'weather_association_status',
+            'weather_timestamp_original', 'weather_offset_seconds', 'weather_distance_seconds'
+        ).withColumn('tolerance_seconds', F.explode(F.array(*[F.lit(n) for n in TOLERANCES])))
+        outside = F.col('weather_distance_seconds') > F.col('tolerance_seconds')
+        combined = _coverage(reduced.select(
+            'building_id', 'metadata_site_id', 'timestamp_original', 'tolerance_seconds',
+            F.when(outside, 'missing_observation').otherwise(F.col('weather_association_status'))
+             .alias('weather_association_status'),
+            *[F.when(~outside, F.col(name)).alias(name) for name in (
+                'weather_timestamp_original', 'weather_offset_seconds', 'weather_distance_seconds')],
+        ), ('tolerance_seconds',))
+    else:
+        reports = [_coverage(_associate(context, weather, tolerance_seconds=seconds))
+                   .withColumn("tolerance_seconds", F.lit(seconds)) for seconds in TOLERANCES]
+        combined = reduce(lambda left, right: left.unionByName(right), reports)
     partition = Window.partitionBy("scope", "building_id", "metadata_site_id", "period").orderBy("tolerance_seconds")
     rejected = F.col("duplicate_identical_rows") + F.col("duplicate_conflicting_rows")
     return (combined.withColumn("rejected_duplicate_rows", rejected)

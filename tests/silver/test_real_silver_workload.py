@@ -11,6 +11,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -244,6 +245,35 @@ def test_independent_witness_keeps_values_nulls_and_duplicate_rows():
 
 
 @pytest.mark.unit
+def test_continuation_requires_explicit_activation_and_exact_grant(tmp_path, monkeypatch):
+    from tfm_lakehouse.silver import real_silver_continuation as continuation
+
+    campaign = SimpleNamespace(root=tmp_path)
+    expected = {'products': {'iqr': str(tmp_path / 'invented-verified')}}
+    tampered = {'products': {'iqr': str(tmp_path / 'invented-partial')}}
+    encoded = supervisor._encode(tampered)
+    digest = supervisor._digest(tampered)
+    params = supervisor.RealSilverParameters(continuation.HISTORICAL_SHA, digest, 'iqr')
+    monkeypatch.setattr(continuation, '_read', lambda *_args, **_kw: encoded)
+    monkeypatch.setattr(boundary, '_mount', lambda _: 1)
+    monkeypatch.setattr(continuation, 'authorization', lambda *_: (None, expected))
+    with pytest.raises(supervisor.SupervisorError, match='Explicit continuation activation'):
+        continuation.configure_stage(campaign, None, 'invented-run', params, None, child=False)
+    with pytest.raises(supervisor.SupervisorError, match='inputs, outputs or runtime altered'):
+        continuation.configure_stage(campaign, None, 'invented-run', params, None, child=True)
+
+
+@pytest.mark.unit
+def test_continuation_rejects_partial_predecessor(monkeypatch):
+    from tfm_lakehouse.silver import real_silver_continuation as continuation
+
+    partial = {'status': 'monitoring_failure', 'configuration': {'real_silver': {'stage': 'iqr'}}}
+    monkeypatch.setattr(continuation, '_read', lambda *_args, **_kw: supervisor._encode(partial))
+    with pytest.raises(supervisor.SupervisorError, match='no accepted supervised completion'):
+        continuation._dependency('iqr', 1)
+
+
+@pytest.mark.unit
 def test_reserved_publication_retains_primary_exception_and_releases_frame(tmp_path):
     from tfm_lakehouse.silver.silver_synthetic_publication import _persist_publication
 
@@ -269,14 +299,15 @@ def test_reserved_publication_retains_primary_exception_and_releases_frame(tmp_p
     assert operations == ['unpersist'] and not list(tmp_path.iterdir())
 
 
-def _seed_standin(campaign):
-    """Create two tiny Parquet fixtures in a separate, owned Spark process."""
+def _seed_standin(campaign, integrated=False):
+    """Create tiny Parquet fixtures in a separate, owned Spark process."""
     from pyspark.sql import types as T
     from tfm_lakehouse.spark import spark_session
 
     base = campaign.root / 'lakehouse'
     report = {'report_contract_version': 1, 'run_id': _RUN, 'status': 'passed', 'data_kind': 'synthetic',
-              'dataset_reference': workload._STANDIN_REFERENCE, 'tables': [{'name': 'weather'}]}
+              'dataset_reference': workload._STANDIN_REFERENCE,
+              'tables': [] if integrated else [{'name': 'weather'}]}
     with spark_session('invented-electrical-fixture', master='local[2]', campaign=campaign) as spark:
         for table in _TABLES:
             name = table.name
@@ -284,7 +315,7 @@ def _seed_standin(campaign):
             source_relative = preflight._SOURCE[name]
             source = base / source_relative
             source.parent.mkdir(parents=True, exist_ok=True)
-            if name == 'weather':
+            if name == 'weather' and not integrated:
                 source.write_bytes(b'timestamp,site_id\n2016-02-29 01:02:03,invented\n')
                 (root / '_delta_log').mkdir(parents=True)
                 (root / '_delta_log' / '00000000000000000000.json').write_bytes(b'{}\n')
@@ -293,6 +324,17 @@ def _seed_standin(campaign):
             if name == 'electricity':
                 columns = ('timestamp', *_BUILDINGS)
                 rows = [(_LABEL, *_VALUES), (_LABEL, *_VALUES)]
+                if integrated:
+                    rows.extend((_LABEL, first, *([str(index)] * 15))
+                                for index, first in enumerate(('0', '0', '-100', '100'), 1))
+            elif name == 'weather':
+                columns = ('timestamp', 'site_id', 'airTemperature')
+                rows = [(_LABEL, 'invented', '10.5')]
+            elif integrated:
+                columns = ('building_id', 'electricity', 'site_id', 'sqm', 'timezone',
+                           'primaryspaceusage', 'sub_primaryspaceusage')
+                rows = [(building, 'Yes', 'invented', '4300.1', 'UTC', 'Lodging', 'Dormitory')
+                        for building in _BUILDINGS]
             else:
                 columns = ('building_id', 'electricity')
                 rows = [(building, 'Yes') for building in _BUILDINGS]
@@ -315,25 +357,67 @@ def _seed_standin(campaign):
                 [{'commitInfo': {'userMetadata': json.dumps(commit)}},
                  {'remove': {'path': 'part-before.parquet'}}, {'add': {'path': table.active_file}}],
             ]
+            if table.version == 0:
+                logs = [[logs[0][0], logs[1][0], logs[1][-1]]]
             for version, actions in enumerate(logs):
                 (root / '_delta_log' / f'{version:020}.json').write_text(
                     ''.join(json.dumps(action) + '\n' for action in actions), encoding='utf-8')
             report['tables'].append({
                 'name': name, 'status': 'verified', 'source_uri': source.as_uri(), 'source_sha256': source_hash,
-                'source_bytes': source.stat().st_size, 'table_path': str(root), 'delta_version': 1,
+                'source_bytes': source.stat().st_size, 'table_path': str(root), 'delta_version': table.version,
                 'output_rows': len(rows), 'output_schema': schema.jsonValue(),
             })
+        if integrated:
+            _check_weather_plan(spark, campaign.root / 'temp')
     manifest = base / preflight._MANIFEST
     manifest.write_text('{"description":"invented"}\n', encoding='utf-8')
     report_path = base / preflight._BRONZE / '_runs' / (_RUN + '.json')
     report_path.parent.mkdir()
     report_path.write_text(json.dumps(report), encoding='utf-8')
     _, grant = boundary.authorization(campaign, _invented_request(base, materialized=True))
-    print(_install_grant(campaign, grant).approval_sha256, flush=True)
+    digest = _install_grant(campaign, grant).approval_sha256
+    if integrated:
+        combined = boundary.integrated_authorization(campaign, grant)
+        with supervisor._directory(campaign.root / 'spark-conf') as fd:
+            supervisor._write_record(fd, boundary.INTEGRATED_GRANT, combined)
+        print(digest, supervisor._digest(combined), flush=True)
+    else:
+        print(digest, flush=True)
+
+
+def _check_weather_plan(spark, directory):
+    from pyspark.sql import functions as F
+    from tfm_lakehouse.silver.weather_enrichment import _associate
+    from tfm_lakehouse.silver.weather_quality import _sensitivity
+
+    labels = [('invented', '2016-02-29 01:00:00'), ('invented', '2016-02-29 01:00:00'),
+              ('tie', '2016-02-29 04:00:00'), ('invented', '2016-02-29 01:30:00'),
+              ('elsewhere', '2016-02-29 04:00:00'), ('invented', 'invalid')]
+    values = [('invented', '2016-02-29 00:30:00', '1'), ('invented', '2016-02-29 00:30:00', '1'),
+              ('invented', '2016-02-29 01:30:00', '5'), ('tie', '2016-02-29 03:30:00', '2'),
+              ('tie', '2016-02-29 04:30:00', '3'), ('elsewhere', '2016-02-29 05:00:00', '4')]
+    context = spark.createDataFrame(labels, 'metadata_site_id string, timestamp_original string')
+    weather = spark.createDataFrame(values, 'site_id string, timestamp string, airTemperature string')
+    for tolerance in (1800, 3600):
+        legacy = _associate(context, weather, tolerance_seconds=tolerance)
+        bounded = _associate(context, weather, tolerance_seconds=tolerance, bounded_candidates=True)
+        if tolerance == 1800:
+            plans = [frame._jdf.queryExecution().executedPlan().toString() for frame in (legacy, bounded)]
+            assert 'Join [__site#' in plans[0] and '__candidate_hour' not in plans[0]
+            assert '__candidate_hour' in plans[1] and '__weather_hour' in plans[1]
+            (directory / 'weather-equijoin-plans.txt').write_text('\n\n'.join(plans), encoding='utf-8')
+        assert not legacy.exceptAll(bounded).limit(1).count()
+        assert not bounded.exceptAll(legacy).limit(1).count()
+    context = context.withColumn('building_id', F.lit('invented-building'))
+    legacy = _sensitivity(context, weather)
+    bounded = _sensitivity(context, weather, bounded_candidates=True).select(*legacy.columns)
+    differences = legacy.exceptAll(bounded).union(bounded.exceptAll(legacy))
+    assert not differences.limit(1).count()
 
 
 @pytest.mark.integration
-def test_one_supervised_standin_publication():
+@pytest.mark.parametrize('integrated', [False, True], ids=['electrical', 'integrated'])
+def test_one_supervised_standin_publication(integrated):
     assert 'TFM_REAL_CONFIG' not in os.environ
     campaign = workspace.reserve_campaign('silver-standin-' + uuid4().hex, 'standin-silver')
     jars = campaign.root / 'ivy' / 'jars'
@@ -342,9 +426,12 @@ def test_one_supervised_standin_publication():
     for name in workspace.CAMPAIGN_JARS:
         shutil.copyfile(originals / name, jars / name)
     env = dict(os.environ, SPARK_LOCAL_IP='127.0.0.1', PYTHONDONTWRITEBYTECODE='1')
-    seed = subprocess.run([sys.executable, '-B', str(Path(__file__).absolute()), campaign.campaign_id],
+    args = [sys.executable, '-B', str(Path(__file__).absolute()), campaign.campaign_id]
+    if integrated:
+        args.append('integrated')
+    seed = subprocess.run(args,
                           env=env, check=True, text=True, stdout=subprocess.PIPE, timeout=90)
-    parameters = supervisor.RealSilverParameters(seed.stdout.strip().splitlines()[-1])
+    parameters = supervisor.RealSilverParameters(*seed.stdout.strip().splitlines()[-1].split())
     evidence = campaign.root / 'evidence' / _PUBLICATION
     result = supervisor.launch_supervised_workload(
         campaign, campaign.root / 'temp' / ('pytest-' + _PUBLICATION), _PUBLICATION,
@@ -353,15 +440,25 @@ def test_one_supervised_standin_publication():
     assert result['status'] == 'supervised_success', (evidence, result.get('watchdog'), result['spark']['shutdown'])
     proof = result['real_silver']
     assert proof['publication']['delta_version'] == 0
-    assert proof['publication']['output_rows'] == 32
-    assert proof['counts']['numeric_zeros'] == 4
+    assert proof['publication']['output_rows'] == (96 if integrated else 32)
+    assert proof['counts']['numeric_zeros'] == (6 if integrated else 4)
     assert len(proof['publication']['schema']['fields']) == 19
     assert result['spark']['heap']['latest']['maximum_bytes'] == 1024**3
     assert result['spark']['events']['status'] == 'complete'
     assert result['spark']['shutdown']['gateway_collected']
     assert result['watchdog']['unresolved_processes'] == []
+    if integrated:
+        assert set(proof['integrated']['products']) == set(boundary.PRODUCTS)
+        assert proof['integrated']['electrical_output_rows'] == 96
+        annex = Path(result['configuration']['real_silver']['evidence']) / 'iqr-results.json'
+        values = json.loads(annex.read_text())
+        first = next(row for row in values['limits'] if row['building_id'] == _BUILDINGS[0])
+        assert first['iqr_outlier_count'] == 2
+        assert first['iqr_zero_spread'] and not first['iqr_accepted']
+        assert {row['side']: row['count'] for row in values['classification_counts']
+                if row['building_id'] == _BUILDINGS[0]} == {'inside': 4, 'lower': 1, 'upper': 1}
     print(f'Stand-in evidence: {evidence}', flush=True)
 
 
 if __name__ == '__main__':
-    _seed_standin(workspace.authorize_campaign(sys.argv[1], 'standin-silver'))
+    _seed_standin(workspace.authorize_campaign(sys.argv[1], 'standin-silver'), len(sys.argv) == 3)

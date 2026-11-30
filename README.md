@@ -22,12 +22,11 @@ y temporal nominal, vínculo Bronze, publicación Silver, diagnóstico de calida
 motor IQR y publicación IQR versionada, con verificación sintética documentada.
 La orquestación Silver → IQR está implementada con verificación sintética
 parcial; el cierre formal de H05 está pendiente.
-[H06](docs/hitos-6.md) incorpora contexto y asociación meteorológica nominal,
-captura, publicación y lectura histórica explícita con verificación sintética. La resistencia
-y la regresión segmentada se superaron en su alcance original. Las ampliaciones
-meteorológicas disponen de pruebas sintéticas enfocadas. La auditoría de los
-datos locales verificó un snapshot Bronze coherente. La validación real de
-Silver y de las capas posteriores sigue pendiente. Gold no está implementado.
+[H06](docs/hitos-6.md) ha completado la validación técnica integrada con BDG2
+real. Silver eléctrica, IQR, contexto y meteorología disponen de
+publicaciones conciliadas y vinculadas a la misma instantánea Bronze.
+[H07](docs/hitos-7.md) recoge los datos de partida y las decisiones
+pendientes para los indicadores Gold.
 
 El [registro de hitos](docs/milestones.md) es la referencia del estado actual.
 Las pruebas habituales usan datos sintéticos. La publicación Silver e IQR

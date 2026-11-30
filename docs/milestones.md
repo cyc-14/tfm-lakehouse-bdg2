@@ -49,9 +49,9 @@ anterior correspondía al 09/11/2026.
 | H02 | Bronze con versiones y recuperación. Igualdad exacta verificada entre los CSV locales y el snapshot real de electricidad, metadatos y meteorología | Mantener trazabilidad y controles de integridad en el consumo |
 | H03 | Caracterización eléctrica y meteorológica; ejecuciones reales del 30/10/2026. Evolución eléctrica v2 probada solo con sintéticos | Cierre académico global y contraste con la memoria |
 | H04 | Selección reproducida desde los CSV locales con los mismos 16 edificios y el mismo orden | Contraste con el libro de trabajo, procedencia externa y cierre formal |
-| H05 | Transformación, publicación Silver e IQR y orquestación verificadas con sintéticos; contraste sintético con pandas | Validación real separadamente autorizada y cierre formal |
-| H06 | Resistencia y regresión segmentada superadas en su alcance original. Verificación sintética de meteorología, escalabilidad Bronze y Silver eléctrica hasta 10.000 posiciones. Auditoría real de fuentes y Bronze completada | Validación progresiva de Silver, IQR, contexto y meteorología. La verificación integrada de las ampliaciones sigue pendiente. Las pruebas sintéticas preventivas restantes se aplazan |
-| H07 | Planificado; sin Gold implementado | Fórmulas, cobertura y comparabilidad |
+| H05 | Transformación y publicación verificadas con sintéticos. Silver eléctrica e IQR conciliados con BDG2 real en [H06](hitos-6.md) | Cierre académico formal |
+| H06 | Validación técnica integrada con BDG2 real completada. Silver eléctrica, IQR, contexto y meteorología conciliados | Ratificación académica y pruebas sintéticas ampliadas de escalabilidad y resistencia |
+| H07 | Entradas Silver verificadas y punto de partida documentado | Aprobar fórmulas, cobertura y comparabilidad antes de implementar Gold |
 | H08 | Planificado; sin explotación implementada | Tareas y visualizaciones analíticas |
 | H09 | Planificado; sin recuperación integral entre capas | Diseño y pruebas integrales |
 | H10 | Planificado; sin benchmark validado | Protocolo y mediciones reproducibles |

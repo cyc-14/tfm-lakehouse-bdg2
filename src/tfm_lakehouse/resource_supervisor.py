@@ -164,6 +164,8 @@ class RealSilverParameters:
     """Identify the exact approval file for a single electrical publication."""
 
     approval_sha256: str
+    integrated_sha256: str | None = None
+    stage: str | None = None
 
 
 def _bronze_calibration(evidence_fd, configuration):

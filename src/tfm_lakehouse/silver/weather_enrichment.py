@@ -38,7 +38,7 @@ def _nominal_seconds(value):
     return day.toordinal() * 86400 + second if status == "valid_nominal" else None
 
 
-def _associate(context, weather, *, tolerance_seconds=MAX_DISTANCE_SECONDS):
+def _associate(context, weather, *, tolerance_seconds=MAX_DISTANCE_SECONDS, bounded_candidates=False):
     """Build a lazy association; inputs must already have verified identities."""
     if tolerance_seconds not in (0, 900, 1800, 3600):
         raise ValueError("Unsupported diagnostic tolerance")
@@ -70,8 +70,17 @@ def _associate(context, weather, *, tolerance_seconds=MAX_DISTANCE_SECONDS):
                 .distinct().withColumn("__electric_seconds", ordinal(F.col("__label")))
                 .where(F.col("__electric_seconds").isNotNull() & F.col("__site").isNotNull()
                        & ~F.col("__site").rlike(r"^\s*$")))
-    candidates = electric.join(groups, (electric.__site == groups.site_id) &
-        (F.abs(F.col("__weather_seconds") - F.col("__electric_seconds")) <= tolerance_seconds), "inner")
+    condition = (F.col("__site") == F.col("site_id")) & (
+        F.abs(F.col("__weather_seconds") - F.col("__electric_seconds")) <= tolerance_seconds)
+    if bounded_candidates:
+        # Every admissible pair lies in the same or an adjacent nominal hour.
+        # The exact residual and the ranking still decide the association.
+        electric = electric.withColumn("__electric_hour", F.expr("__electric_seconds DIV 3600"))
+        electric = electric.withColumn("__candidate_hour", F.explode(F.sequence(
+            F.col("__electric_hour") - 1, F.col("__electric_hour") + 1)))
+        groups = groups.withColumn("__weather_hour", F.expr("__weather_seconds DIV 3600"))
+        condition = condition & (F.col("__candidate_hour") == F.col("__weather_hour"))
+    candidates = electric.join(groups, condition, "inner")
     order = Window.partitionBy("__site", "__label").orderBy(
         F.abs(F.col("__weather_seconds") - F.col("__electric_seconds")), F.col("__weather_seconds"))
     chosen = candidates.withColumn("__rank", F.row_number().over(order)).where(F.col("__rank") == 1)

@@ -109,7 +109,7 @@ def _pinned_text(base, pins, relative, mount):
     return stream
 
 
-def _table_pins(base, pins, request, mode, mount):
+def _table_pins(base, pins, request, mode, mount, *, include_weather=False):
     """Interpret only the explicitly pinned Bronze report and electricity/metadata commits."""
     kind, reference = ('real', _REFERENCE) if mode == 'real' else ('synthetic', _STANDIN_REFERENCE)
     report_path = preflight._BRONZE / '_runs' / (request.bronze_run_id + '.json')
@@ -122,7 +122,7 @@ def _table_pins(base, pins, request, mode, mount):
     _REQUIRE(len(report['tables']) == 3 and set(items) == set(preflight._SOURCE),
              'Pinned Bronze report table list differs')
     metadata_by_name = {}
-    for table in request.tables[:2]:
+    for table in (request.tables if include_weather else request.tables[:2]):
         name = table.name
         item = items[name]
         root = preflight._BRONZE / 'bronze' / name
@@ -252,7 +252,13 @@ def prepare(campaign, evidence_fd, configuration):
     _verify_grant(campaign, evidence_fd, configuration)
     binding = configuration['real_silver']
     started = monotonic()
-    request, grant = boundary.load_grant(campaign, binding['approval_sha256'])
+    if 'stage' in binding:
+        from tfm_lakehouse.silver.real_silver_continuation import load_stage, verify_physical_inputs
+
+        request, grant = load_stage(campaign, binding['stage'], binding['integrated_sha256'])
+        verify_physical_inputs(grant, boundary._mount(campaign))
+    else:
+        request, grant = boundary.load_execution(campaign, binding['approval_sha256'], binding.get('integrated_sha256'))
     boundary.verify_inputs(campaign, request, grant)
     boundary.protect_writes(campaign, grant, binding)
     return request, grant, monotonic() - started
@@ -260,6 +266,10 @@ def prepare(campaign, evidence_fd, configuration):
 
 def execute(spark, campaign, evidence_fd, configuration, prepared):
     _verify_grant(campaign, evidence_fd, configuration)
+    if 'stage' in configuration['real_silver']:
+        from tfm_lakehouse.silver.real_silver_continuation import execute_stage
+
+        return execute_stage(spark, campaign, evidence_fd, configuration, prepared)
     from tfm_lakehouse.bronze_calibration import _delta_storage
     from tfm_lakehouse.silver import silver_synthetic_publication as publication
     from tfm_lakehouse.silver.silver_electricity_integrated import transform_selected_electricity
@@ -270,9 +280,11 @@ def execute(spark, campaign, evidence_fd, configuration, prepared):
     base, output, evidence = boundary._locations(campaign.root, grant['mode'], request)
     mount = boundary._mount(campaign)
     pins = {pin.relative_path: pin for pin in request.inputs}
-    manifest_sha, tables = _table_pins(base, pins, request, grant['mode'], mount)
+    manifest_sha, tables = _table_pins(base, pins, request, grant['mode'], mount,
+                                       include_weather='products' in grant)
     metadata_item, metadata_path, metadata_lineage = tables['metadata']
-    _verify_cohort(_read_exact(spark, metadata_item, metadata_path), metadata_item, metadata_lineage, grant['cohort'])
+    metadata = _read_exact(spark, metadata_item, metadata_path)
+    _verify_cohort(metadata, metadata_item, metadata_lineage, grant['cohort'])
     item, electricity_path, lineage = tables['electricity']
     bronze = _read_exact(spark, item, electricity_path)
     _REQUIRE(bronze.count() == item['output_rows'], 'Pinned Bronze electrical count differs')
@@ -312,12 +324,22 @@ def execute(spark, campaign, evidence_fd, configuration, prepared):
     with boundary.checked_directory(evidence, mount) as proof_fd:
         supervisor._write_record(proof_fd, 'publication-proof.json', proof)
     supervisor._write_record(evidence_fd, 'real-silver.json', {'proof_sha256': supervisor._digest(proof)})
+    if 'products' in grant:
+        from tfm_lakehouse.silver.real_silver_integrated import execute_products
+
+        execute_products(spark, campaign, evidence_fd, configuration, metadata, tables['weather'],
+                         intent, published, confirm)
 
 
 def verify_result(fd, result):
     """Corroborate the publication evidence after independently verified Spark shutdown."""
     config = result['configuration']
     binding = config['real_silver']
+    if 'stage' in binding:
+        from tfm_lakehouse.silver.real_silver_integrated import verify_products
+
+        _REQUIRE(result['spark']['events']['status'] == 'complete', 'Continuation Spark events are incomplete')
+        return verify_products(fd, binding)
     mount = binding['reservations']['evidence'][0]
     with boundary.checked_directory(Path(binding['evidence']), mount) as proof_fd:
         _REQUIRE(boundary._identity(proof_fd) == binding['reservations']['evidence'],
@@ -342,4 +364,8 @@ def verify_result(fd, result):
              and published['output_rows'] == proof['counts']['positions']
              and published['table_path'] == str(output / 'table')
              and result['spark']['events']['status'] == 'complete', 'Electrical Silver terminal evidence differs')
+    if 'products' in binding:
+        from tfm_lakehouse.silver.real_silver_integrated import verify_products
+
+        proof['integrated'] = verify_products(fd, binding)
     return proof

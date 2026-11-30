@@ -3,9 +3,11 @@
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 import ctypes
+import hashlib
 import os
 from pathlib import Path
 import platform
+import shutil
 import stat
 
 from tfm_lakehouse import resource_linux as linux, resource_supervisor as supervisor
@@ -16,6 +18,8 @@ PUBLICATION = 'electrical-' + BRONZE_RUN
 CAMPAIGN = 'real-silver-' + BRONZE_RUN
 OWNER = 'electrical-silver'
 GRANT = 'electrical-silver-grant.json'
+INTEGRATED_GRANT = 'integrated-silver-grant.json'
+PRODUCTS = ('iqr', 'context-capture', 'contextual', 'weather-capture', 'weather')
 PROFILE = 'h05.3-real-electrical-v1'
 TRANSFORM = 'h05.3-v1'
 _STANDIN_RUN = '0' * 32
@@ -137,7 +141,60 @@ def _identity(fd):
 
 
 def _destinations(grant):
-    return {name: Path(grant[name]) for name in ('publication', 'evidence')}
+    paths = {'evidence': Path(grant['evidence'])}
+    if 'stage' not in grant:
+        paths['publication'] = Path(grant['publication'])
+    return paths | {name: Path(path) for name, path in grant.get('products', {}).items()}
+
+
+def runtime_inventory(campaign):
+    source = supervisor._CHILD_SOURCE
+    site = supervisor.workspace.PROJECT_ROOT / '.venv/lib/python3.11/site-packages'
+    java = shutil.which('java', path=os.defpath)
+    _require(java is not None, 'Integrated Silver requires the registered JVM launcher')
+    paths = [*sorted((source / 'tfm_lakehouse').rglob('*.py')), Path(supervisor._interpreter()), Path(java),
+             supervisor.workspace.PROJECT_ROOT / 'pyproject.toml',
+             *(site / name for name in ('pyspark/bin/spark-submit', 'pyspark/bin/spark-class',
+                                        'pyspark/version.py', 'pyspark/java_gateway.py', 'delta/tables.py')),
+             *(campaign.root / 'ivy' / 'jars' / name for name in supervisor.workspace.CAMPAIGN_JARS)]
+    values = {}
+    for path in paths:
+        supervisor._check_io()
+        with path.open('rb') as stream:
+            values[str(path)] = hashlib.file_digest(stream, 'sha256').hexdigest()
+    return values
+
+
+def integrated_authorization(campaign, electrical):
+    """Bind only the known product leaves and the executable runtime inventory."""
+    parent = Path(electrical['publication']).parent
+    run = electrical['request']['bronze_run_id']
+    return {
+        'electrical': electrical, 'authorization': 'execute_integrated_once',
+        'products': {name: str(parent / f'{name}-{run}') for name in PRODUCTS},
+        'effects': ['read_exact_published_parents', 'write_exclusive_product_leaves',
+                    *electrical['effects']],
+        'runtime_sha256': supervisor._digest(runtime_inventory(campaign)),
+    }
+
+
+def load_execution(campaign, approval, integrated):
+    request, grant = load_grant(campaign, approval)
+    if integrated is None:
+        return request, grant
+    _require(isinstance(integrated, str) and preflight._SHA.fullmatch(integrated),
+             'Invalid integrated Silver grant hash')
+    with checked_directory(campaign.root / 'spark-conf', _mount(campaign)) as fd:
+        info = os.stat(INTEGRATED_GRANT, dir_fd=fd, follow_symlinks=False)
+        _require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+                 and info.st_nlink == 1 and not info.st_mode & 0o022, 'Unsafe integrated Silver grant file')
+        combined = supervisor._read_record(fd, INTEGRATED_GRANT)
+        _require(os.path.samestat(info, os.stat(INTEGRATED_GRANT, dir_fd=fd, follow_symlinks=False)),
+                 'Integrated Silver grant moved')
+    _require(supervisor._digest(combined) == integrated
+             and supervisor._same(combined, integrated_authorization(campaign, grant)),
+             'Integrated Silver grant or runtime inventory differs')
+    return request, grant | {'products': combined['products']}
 
 
 def _validate_destinations(campaign, request, grant):
@@ -158,29 +215,49 @@ def _mount(campaign):
 
 
 def configure(campaign, basetemp, run, parameters, *, reservations=None, child=False):
-    request, grant = load_grant(campaign, parameters.approval_sha256)
+    if parameters.stage is not None:
+        from tfm_lakehouse.silver.real_silver_continuation import configure_stage
+
+        return configure_stage(campaign, basetemp, run, parameters, reservations, child=child)
+    integrated = parameters.integrated_sha256
+    request, grant = load_execution(campaign, parameters.approval_sha256, integrated)
     _require(grant['basetemp'] == str(basetemp) and request.publication_id == run,
              'Run or temporary path differs from electrical Silver approval')
-    _require(grant['mode'] == 'standin' or child or _PARENT_GRANT.get() == parameters.approval_sha256,
+    _require(grant['mode'] == 'standin' or child or _PARENT_GRANT.get() == (integrated or parameters.approval_sha256),
              'Real electrical Silver requires the explicit parent launch entry point')
     _validate_destinations(campaign, request, grant)
     mount = _mount(campaign)
     if reservations is not None:
         _require(reservations == destination_identities(grant, mount),
                  'Electrical Silver reservations changed')
-    return {
+    binding = {
         'mode': grant['mode'], 'approval_sha256': parameters.approval_sha256,
         'output': grant['publication'], 'evidence': grant['evidence'], 'reservations': reservations,
     }
+    if integrated is not None:
+        binding.update(integrated_sha256=integrated, products=grant['products'])
+    return binding
 
 
 def reserve(campaign, binding, run):
     """Claim the exact two leaves once, leaving any partial reservation visible."""
     mount = _mount(campaign)
-    request, grant = load_grant(campaign, binding['approval_sha256'])
+    if 'stage' in binding:
+        from tfm_lakehouse.silver.real_silver_continuation import load_stage
+
+        _, grant = load_stage(campaign, binding['stage'], binding['integrated_sha256'])
+        _require(run == grant['run'] and binding['evidence'] == grant['evidence']
+                 and binding['products'] == grant['products'], 'Continuation reservation differs from grant')
+        return _reserve_destinations(grant, binding['integrated_sha256'], run, mount)
+    request, grant = load_execution(campaign, binding['approval_sha256'], binding.get('integrated_sha256'))
     _require(run == request.publication_id and binding['output'] == grant['publication']
-             and binding['evidence'] == grant['evidence'] and binding['mode'] == grant['mode'],
+             and binding['evidence'] == grant['evidence'] and binding['mode'] == grant['mode']
+             and binding.get('products') == grant.get('products'),
              'Electrical Silver reservation differs from approval')
+    return _reserve_destinations(grant, binding['approval_sha256'], run, mount)
+
+
+def _reserve_destinations(grant, digest, run, mount):
     paths = _destinations(grant)
     # Check both leaves by descriptor before creating either one.
     for path in paths.values():
@@ -204,7 +281,7 @@ def reserve(campaign, binding, run):
                 if name == 'evidence':
                     supervisor._write_record(fd, 'reservation.json', {
                         'handler': supervisor._REAL_SILVER_HANDLER, 'run': run,
-                        'approval_sha256': binding['approval_sha256'], 'status': 'reserved',
+                        'approval_sha256': digest, 'status': 'reserved',
                     })
             finally:
                 os.close(fd)
@@ -263,8 +340,10 @@ def protect_writes(campaign, grant, binding):
                 raise OSError(ctypes.get_errno(), 'Could not permit the process null device')
         finally:
             os.close(null)
-        for key in ('temporary', 'spark_local', 'supervisor_evidence', 'publication', 'evidence'):
-            with checked_directory(Path(grant[key]), mount) as directory:
+        directories = [Path(grant[key]) for key in ('temporary', 'spark_local', 'supervisor_evidence')]
+        directories.extend(_destinations(grant).values())
+        for path in directories:
+            with checked_directory(path, mount) as directory:
                 rule = PathRule(allowed, directory)
                 if libc.syscall(add, ruleset, 1, ctypes.byref(rule), 0) != 0:
                     raise OSError(ctypes.get_errno(), 'Could not restrict an authorized write directory')
@@ -274,22 +353,23 @@ def protect_writes(campaign, grant, binding):
         os.close(ruleset)
 
 
-def launch_real(approval_sha256):
+def launch_real(approval_sha256, integrated_sha256=None):
     """Dedicated one-shot parent entry point for a later authorized real execution."""
     workspace = supervisor.workspace
     root = workspace.SCALABILITY_ROOT / CAMPAIGN
-    _require(os.environ.get('TFM_REAL_CONFIG') == str(root / 'spark-conf' / GRANT),
+    config = str(root / 'spark-conf' / (INTEGRATED_GRANT if integrated_sha256 is not None else GRANT))
+    _require(os.environ.get('TFM_REAL_CONFIG') == config,
              'TFM_REAL_CONFIG must point to the exact electrical Silver grant')
     # D39 and the isolated child must never inherit the real opt-in.
     del os.environ['TFM_REAL_CONFIG']
-    token = _PARENT_GRANT.set(approval_sha256)
+    token = _PARENT_GRANT.set(integrated_sha256 or approval_sha256)
     try:
         campaign = workspace.authorize_campaign(CAMPAIGN, OWNER)
         return supervisor.launch_supervised_workload(
             campaign, root / 'temp' / ('pytest-' + PUBLICATION), PUBLICATION,
             handler=supervisor._REAL_SILVER_HANDLER,
-            parameters=supervisor.RealSilverParameters(approval_sha256),
+            parameters=supervisor.RealSilverParameters(approval_sha256, integrated_sha256),
         )
     finally:
         _PARENT_GRANT.reset(token)
-        os.environ['TFM_REAL_CONFIG'] = str(root / 'spark-conf' / GRANT)
+        os.environ['TFM_REAL_CONFIG'] = config

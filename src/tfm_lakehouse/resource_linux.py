@@ -220,6 +220,17 @@ def _recheck_member(identity, pidfd=None):
         raise ProcessLookupError('Process exited during sampling')
 
 
+def _confirmed_exit(identity, pidfd):
+    """Require the original pidfd and reject a reused or ambiguous /proc PID."""
+    if pidfd is None or not supervisor._pidfd_exited(pidfd):
+        return False
+    try:
+        current, fields = supervisor._process_stat(identity.pid)
+    except (FileNotFoundError, ProcessLookupError):
+        return True
+    return current == identity and fields[0] in (b'Z', b'X', b'x')
+
+
 def processes(root, pidfd, previous, tracker=None):
     members, failures = _discover(root, previous, tracker)
     observed = {}
@@ -436,15 +447,27 @@ def cgroup_memory(memberships, leader_pid=None, leader_pidfd=None, tracker=None)
                                           InvalidMeasurement('Hidden or changing legacy cgroup limits')))
     # It is unsafe to associate a successfully read hierarchy with a workload
     # whose member changed cgroups while the hierarchy was being read.
-    for identity, expected in memberships.items():
+    for identity, expected in sorted(memberships.items(), key=lambda pair: pair[0].pid == leader_pid):
+        leader = identity.pid == leader_pid
+        tracked = tracker.members.get(identity.pid) if tracker is not None else None
+        fd = leader_pidfd if leader else tracked[1] if tracked and tracked[0] == identity else None
         try:
             if _membership(identity.pid) != expected:
                 raise InvalidMeasurement('Process moved between memory cgroups')
-            fd = leader_pidfd if identity.pid == leader_pid else None
-            if tracker is not None and identity.pid in tracker.members:
-                fd = tracker.members[identity.pid][1]
             _recheck_member(identity, fd)
         except READ_ERRORS as exc:
+            # The hierarchy already includes this member's last observed
+            # ancestors. Keep those measurements, validate every survivor, and
+            # never waive loss of the session leader.
+            if not leader and isinstance(exc, (FileNotFoundError, ProcessLookupError)):
+                try:
+                    exited = _confirmed_exit(identity, fd)
+                except READ_ERRORS:
+                    exited = False
+                if exited:
+                    tracker.events.append({'pid': identity.pid, 'start_ticks': identity.start_ticks,
+                                           'kind': 'exited_during_cgroup_recheck'})
+                    continue
             failures.append(dict(issue('cgroup_membership', exc), pid=identity.pid))
     return list(groups.values()), failures
 
