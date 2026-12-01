@@ -1,6 +1,7 @@
 # Hito 9 — Integridad y recuperación integral
 
-**Estado:** planificado. **Responsabilidad:** Carlos dirige la validación
+**Estado:** H09.1 implementado y verificado con datos sintéticos. Recuperación
+integral pendiente. **Responsabilidad:** Carlos dirige la validación
 técnica; Irantzu revisa la semántica y trazabilidad.
 **Objetivos:** OE3, OE6. **Requisitos previos:** flujo H05–H08 implementado.
 
@@ -24,6 +25,95 @@ de publicación ya establecidas para Bronze.
    documentar las condiciones de conservación de versiones.
 5. Ejecutar, si se autoriza, el flujo sobre el subconjunto BDG2 revisado,
    conservando evidencias privadas y resultados agregados publicables.
+
+## H09.1 — Identidad histórica y lectura
+
+La identidad Bronze sintética versionada parte del identificador y SHA-256
+de un manifiesto satisfactorio conocido. Por tabla registra el UUID y la
+versión Delta, la huella del esquema, el recuento, los metadatos y huella
+del commit, los registros JSON necesarios y los Parquet activos. La lectura
+reproduce las altas y bajas hasta la versión elegida y contrasta los
+archivos que abre Spark. Un commit posterior legítimo queda fuera de
+esa identidad. Las huellas se vuelven a comprobar al terminar el uso.
+
+El perfil admite tablas locales del escritor Bronze con Parquet sin
+particiones ni máscaras de borrado y una secuencia JSON íntegra desde
+v0. Si falta un registro necesario, un checkpoint por sí solo resulta
+insuficiente para este contrato. El lector conserva la exigencia de
+versión, esquema, recuento y metadatos de commit de H02 y añade UUID y
+huellas de contenido.
+
+El contrato histórico se emite por separado, mientras los lectores
+heredados todavía pueden conciliar la publicación. La identidad
+contextual fija la Silver eléctrica y Bronze. La meteorológica fija
+además el contexto y su captura meteorológica. La lectura verifica
+dichos padres y la salida Delta sellada sin volver a asociar meteorología
+ni resolver zonas horarias. Los contratos anteriores conservan sus
+archivos y comprobaciones. Una publicación heredada cuyo árbol Bronze
+o recursos de zona hayan cambiado necesita una identidad verificable
+capturada previamente. La emisión actual no puede autenticar de forma
+retroactiva una identidad no registrada.
+
+### Procedimiento de lectura sintética
+
+1. Obtener la identidad con `capture_bronze_identity(spark, config,
+   publication_id, manifest_sha256)` a partir del manifiesto conocido.
+2. Para contexto o meteorología, obtener la identidad con
+   `capture_synthetic_publication_identity(spark, config, kind,
+   publication_id, workspace, bronze)`. Conservar la identidad y su
+   SHA-256 canónico, obtenido con `identity_sha256`, con la evidencia.
+3. Abrir la identidad exacta mediante `open_historical_bronze` u
+   `open_historical_synthetic_publication` y materializar la consulta
+   dentro del bloque `with`. Mantener disponibles los archivos fijados.
+   Las comprobaciones protegen ante cambios observables en un espacio de
+   trabajo cooperativo.
+
+### Recursos de zona horaria
+
+La lectura histórica devuelve los estados conservados en la publicación.
+Una reejecución del enriquecimiento resuelve las etiquetas con los
+recursos efectivos de su proceso. `compare_timezone_resources` usa la
+precedencia de `ZoneInfo` y compara, por etiqueta, estado, recurso y
+SHA-256 con los valores registrados. Una coincidencia se limita a esos
+recursos. La regeneración exacta de un entorno histórico requiere
+acreditar también sus recursos efectivos durante la transformación.
+
+El proceso comprobado resuelve `Europe/London` con el fichero del sistema,
+cuya huella coincide con H06. Resuelve `US/Central`, `US/Eastern` y
+`US/Mountain` con `tzdata` 2026.6. H06 conservó esas tres etiquetas como
+desconocidas en trece edificios. Esta diferencia impide afirmar que
+una nueva transformación con el entorno actual reproduzca exactamente
+aquella salida.
+
+### Verificación sintética
+
+- 5 pruebas de identidad, zonas horarias e integración con publicaciones
+  Delta. Tras avanzar las tres tablas Bronze a v1, se materializaron 32
+  filas del contexto y 32 del producto meteorológico fijados a v0.
+- 12 pruebas con el código final de Bronze. La lectura de una versión con
+  varios Parquet se contrastó con `versionAsOf` tras un commit posterior.
+  Los casos incluyen rechazo de datos alterados, archivos ausentes, UUID
+  distinto, manifiesto incorrecto y regresiones del lector heredado.
+- 13 pruebas de comparación de recursos de zona y regresión de los
+  lectores contextuales y meteorológicos.
+- 1 relectura adicional de ambos productos con el código final. Reutilizó
+  las publicaciones sintéticas anteriores, con Bronze ya avanzado, y
+  materializó sus filas dentro del bloque de verificación.
+
+Todas las pruebas enumeradas pasaron. Los cuatro comandos duraron 11 min
+7,25 s, 27,38 s, 0,95 s y 12,65 s, respectivamente. Sus picos de RSS
+medidos por GNU `time` fueron 116 344, 66 680, 80 704 y 75 092 KiB. La
+medición no agrega la memoria del árbol de procesos Spark. Las pruebas
+ejercitan la integridad de cada versión y sus vínculos de lectura. La
+publicación coordinada y la recuperación integral entre capas quedan
+pendientes.
+
+El código de identidad reside en
+[`ingestion/historical_snapshot.py`](../src/tfm_lakehouse/ingestion/historical_snapshot.py)
+y [`silver/historical_publication.py`](../src/tfm_lakehouse/silver/historical_publication.py).
+Las pruebas nuevas están en
+[`tests/ingestion/test_historical_snapshot.py`](../tests/ingestion/test_historical_snapshot.py)
+y [`tests/silver/test_historical_publication.py`](../tests/silver/test_historical_publication.py).
 
 ## Entregables previstos
 
