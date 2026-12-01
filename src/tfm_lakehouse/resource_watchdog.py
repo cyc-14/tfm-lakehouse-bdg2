@@ -588,6 +588,10 @@ def _publish_result(evidence_fd, result):
                 from tfm_lakehouse.gold.workload import verify_result
 
                 record['real_gold'] = verify_result(fd, record)
+            if record['status'] == 'supervised_success' and result['configuration']['handler'] == launcher._REAL_H08_HANDLER:
+                from tfm_lakehouse.visualization.workload import verify_result
+
+                record['real_h08'] = verify_result(fd, record)
         elif record['status'] == 'supervised_success':
             launcher._verify_probe_output(fd, result['configuration']['source'])
         work.check()

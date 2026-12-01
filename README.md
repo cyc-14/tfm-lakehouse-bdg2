@@ -29,6 +29,8 @@ publicaciones conciliadas y vinculadas a la misma instantánea Bronze.
 intensidad por superficie y cobertura meteorológica con cuatro tablas Gold
 conciliadas con BDG2 real. La metodología está pendiente de ratificación
 académica conjunta.
+[H08](docs/hitos-8.md) genera figuras reproducibles con Seaborn a partir
+de las versiones Gold verificadas, con datos de trazado y pies de figura.
 
 El [registro de hitos](docs/milestones.md) es la referencia del estado actual.
 Las pruebas habituales usan datos sintéticos. Los originales y las
@@ -37,7 +39,7 @@ publicaciones con BDG2 real se conservan localmente, fuera de Git.
 ## Organización del código
 
 El código se agrupa por responsabilidad en `src/tfm_lakehouse/ingestion/`,
-`selection/`, `comparison/`, `silver/` y `gold/`. La configuración, Spark y las
+`selection/`, `comparison/`, `silver/`, `gold/` y `visualization/`. La configuración, Spark y las
 herramientas compartidas permanecen en la raíz del paquete. Las pruebas siguen
 la misma organización, con los fixtures comunes en `tests/fixtures/`.
 

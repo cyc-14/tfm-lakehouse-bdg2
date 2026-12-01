@@ -52,7 +52,7 @@ anterior correspondía al 09/11/2026.
 | H05 | Transformación y publicación verificadas con sintéticos. Silver eléctrica e IQR conciliados con BDG2 real en [H06](hitos-6.md) | Cierre académico formal |
 | H06 | Validación técnica integrada con BDG2 real completada. Silver eléctrica, IQR, contexto y meteorología conciliados | Ratificación académica y pruebas sintéticas ampliadas de escalabilidad y resistencia |
 | H07 | Cuatro tablas Gold publicadas y conciliadas con BDG2 real. Energía, perfiles, sensibilidad IQR y parejas meteorológicas verificadas | Ratificación académica de la metodología |
-| H08 | Planificado; sin explotación implementada | Tareas y visualizaciones analíticas |
+| H08 | Portafolio Seaborn generado y verificado a partir de Gold real, con datos de trazado, índice y pies de figura | Incorporación de figuras y ratificación académica |
 | H09 | Planificado; sin recuperación integral entre capas | Diseño y pruebas integrales |
 | H10 | Planificado; sin benchmark validado | Protocolo y mediciones reproducibles |
 | H11 | Planificado; sin validación funcional y analítica global | Contraste y evaluación de tareas |

@@ -175,6 +175,13 @@ class RealGoldParameters:
     approval_sha256: str
 
 
+@dataclass(frozen=True)
+class RealH08Parameters:
+    """Identify the exact one-shot visualization grant."""
+
+    approval_sha256: str
+
+
 def _bronze_calibration(evidence_fd, configuration):
     from tfm_lakehouse.resource_spark import spark_probe
 
@@ -200,14 +207,17 @@ _BRONZE_HANDLER = 'synthetic_bronze_calibration_v1'
 _SILVER_HANDLER = 'synthetic_silver_calibration_v1'
 _REAL_SILVER_HANDLER = 'real_electrical_silver_v1'
 _REAL_GOLD_HANDLER = 'real_analytical_gold_v1'
-_REAL_SPARK_HANDLERS = {_REAL_SILVER_HANDLER: 'real_silver', _REAL_GOLD_HANDLER: 'real_gold'}
+_REAL_H08_HANDLER = 'real_gold_visualization_v1'
+_REAL_SPARK_HANDLERS = {_REAL_SILVER_HANDLER: 'real_silver', _REAL_GOLD_HANDLER: 'real_gold',
+                        _REAL_H08_HANDLER: 'real_h08'}
 _SPARK_HANDLERS = frozenset((_SPARK_HANDLER, _BRONZE_HANDLER, _SILVER_HANDLER, *_REAL_SPARK_HANDLERS))
 _HANDLERS = MappingProxyType({'synthetic_probe_v1': (ProbeParameters, _probe),
                              _SPARK_HANDLER: (SparkProbeParameters, _spark_probe),
                              _BRONZE_HANDLER: (BronzeCalibrationParameters, _bronze_calibration),
                              _SILVER_HANDLER: (SilverCalibrationParameters, _spark_probe),
                              _REAL_SILVER_HANDLER: (RealSilverParameters, _spark_probe),
-                             _REAL_GOLD_HANDLER: (RealGoldParameters, _spark_probe)})
+                             _REAL_GOLD_HANDLER: (RealGoldParameters, _spark_probe),
+                             _REAL_H08_HANDLER: (RealH08Parameters, _spark_probe)})
 _CHILD_MODULE = 'tfm_lakehouse.resource_supervisor_child'
 _CHILD_SOURCE = workspace.PROJECT_ROOT / 'src'
 # Ignore user and system site hooks. Import only from the project's source tree.
@@ -287,6 +297,10 @@ def _configuration(campaign, basetemp, run_id, handler, parameters, *, real_rese
             from tfm_lakehouse.gold.boundary import configure
 
             config['real_gold'] = configure(campaign, basetemp, run_id, parameters, real_reservations)
+        elif handler == _REAL_H08_HANDLER:
+            from tfm_lakehouse.visualization.boundary import configure
+
+            config['real_h08'] = configure(campaign, basetemp, run_id, parameters, real_reservations)
         config['spark'] = spark_profile(root, run_id)
         if handler == _BRONZE_HANDLER:
             from tfm_lakehouse.bronze_calibration import calibration_binding
@@ -627,7 +641,7 @@ def launch_workload(campaign: workspace.Campaign, basetemp: Path, run_id: str, *
 def launch_supervised_workload(campaign: workspace.Campaign, basetemp: Path, run_id: str, *,
                                handler: str, parameters: ProbeParameters | SparkProbeParameters |
                                BronzeCalibrationParameters | SilverCalibrationParameters | RealSilverParameters |
-                               RealGoldParameters) -> dict:
+                               RealGoldParameters | RealH08Parameters) -> dict:
     """Authorize a registered handler only after D44 checks and enforce D46."""
     from tfm_lakehouse.resource_watchdog import run_supervised_child
 
@@ -642,7 +656,9 @@ def _launch_workload(campaign, basetemp, run_id, handler, parameters, run):
         from tfm_lakehouse.resource_sampler import _campaign_clock, bounded_evidence
         from time import monotonic_ns
 
-        if handler == _REAL_GOLD_HANDLER:
+        if handler == _REAL_H08_HANDLER:
+            from tfm_lakehouse.visualization.boundary import reserve
+        elif handler == _REAL_GOLD_HANDLER:
             from tfm_lakehouse.gold.boundary import reserve
         else:
             from tfm_lakehouse.silver.real_silver_boundary import reserve

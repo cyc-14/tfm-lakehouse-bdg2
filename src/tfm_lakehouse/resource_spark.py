@@ -228,6 +228,11 @@ def spark_probe(evidence_fd, configuration):
         from tfm_lakehouse.gold.boundary import prepare
 
         prepared = prepare(campaign, evidence_fd, configuration)
+    real_h08 = configuration['handler'] == launcher._REAL_H08_HANDLER
+    if real_h08:
+        from tfm_lakehouse.visualization.boundary import prepare
+
+        prepared = prepare(campaign, evidence_fd, configuration)
     profile_sha = launcher._digest(profile)
     event_dir = Path(profile['event_log'])
     os.mkdir(_EVENT_DIR, mode=0o700, dir_fd=evidence_fd)
@@ -262,7 +267,7 @@ def spark_probe(evidence_fd, configuration):
                 if (jvm.parent_pid != driver.pid or jvm.session_id != driver.session_id or
                         Path(os.readlink(f'/proc/{jvm.pid}/exe')).name != 'java'):
                     raise launcher.SupervisorError('Spark gateway identity differs')
-                if (real_silver or real_gold) and _heap_values(spark.sparkContext._jvm)['maximum_bytes'] != 1024**3:
+                if configuration['handler'] in launcher._REAL_SPARK_HANDLERS and _heap_values(spark.sparkContext._jvm)['maximum_bytes'] != 1024**3:
                     raise launcher.SupervisorError('Real Spark requires the existing 1 GiB JVM heap')
                 ready = time.monotonic_ns()
                 launcher._write_record(evidence_fd, 'spark-ready.json', {
@@ -293,6 +298,10 @@ def spark_probe(evidence_fd, configuration):
                         from tfm_lakehouse.gold.workload import execute
 
                         execute(spark, campaign, evidence_fd, configuration, prepared)
+                    if real_h08:
+                        from tfm_lakehouse.visualization.workload import extract
+
+                        extract(spark, campaign, evidence_fd, configuration, prepared)
                     launcher._write_record(evidence_fd, 'spark-operation.json', {
                         'rows': len(rows), 'operation_ns': time.monotonic_ns() - operation,
                         'worker_probe_ns': probe_finished - operation,
@@ -342,6 +351,11 @@ def spark_probe(evidence_fd, configuration):
         raise failure
     if interrupted or not owned or owned[0].returncode != 0:
         raise launcher.SupervisorError('Spark gateway shutdown did not complete normally')
+    if real_h08:
+        from tfm_lakehouse.visualization.workload import render
+
+        render(campaign, evidence_fd, configuration, prepared)
+
     launcher._write_record(evidence_fd, 'probe-output.json', {'source': None, 'spark_profile_sha256': profile_sha})
 
 
