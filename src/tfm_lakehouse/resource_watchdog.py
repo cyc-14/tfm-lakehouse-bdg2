@@ -580,6 +580,10 @@ def _publish_result(evidence_fd, result):
                 from tfm_lakehouse.silver_calibration import verify_result
 
                 record['silver'] = verify_result(fd, record)
+            if record['status'] == 'supervised_success' and result['configuration']['handler'] == launcher._EXECUTION_HANDLER:
+                from tfm_lakehouse.execution_publication import verify_result
+
+                record['execution'] = verify_result(fd, record)
             if record['status'] == 'supervised_success' and result['configuration']['handler'] == launcher._REAL_SILVER_HANDLER:
                 from tfm_lakehouse.silver.real_silver_workload import verify_result
 

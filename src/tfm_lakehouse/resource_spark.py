@@ -292,6 +292,10 @@ def spark_probe(evidence_fd, configuration):
                         from tfm_lakehouse.silver_calibration import execute
 
                         execute(spark, campaign, evidence_fd, configuration['run_id'], configuration['silver'])
+                    if configuration['handler'] == launcher._EXECUTION_HANDLER:
+                        from tfm_lakehouse.execution_publication import execute
+
+                        execute(spark, campaign, evidence_fd, configuration)
                     if real_silver:
                         real_silver_workload.execute(spark, campaign, evidence_fd, configuration, prepared)
                     if real_gold:

@@ -41,10 +41,11 @@ def _authorize(ticket, evidence, evidence_fd):
         raise supervisor.SupervisorError('Unknown workload handler')
     parameters = supervisor._HANDLERS[handler][0](**config['parameters'])
     extra = {}
-    if handler in supervisor._REAL_SPARK_HANDLERS:
+    if handler in supervisor._REAL_SPARK_HANDLERS or handler == supervisor._EXECUTION_HANDLER:
         from tfm_lakehouse.resource_spark import _dependency_path
 
         _dependency_path()
+    if handler in supervisor._REAL_SPARK_HANDLERS:
         reservations = config[supervisor._REAL_SPARK_HANDLERS[handler]]['reservations']
         if not reservations:
             raise supervisor.SupervisorError('Real Spark requires exclusive reservations')

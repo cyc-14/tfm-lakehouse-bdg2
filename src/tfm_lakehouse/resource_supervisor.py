@@ -160,6 +160,11 @@ class SilverCalibrationParameters:
 
 
 @dataclass(frozen=True)
+class ExecutionParameters:
+    """The fixed synthetic execution profile accepts no workload overrides."""
+
+
+@dataclass(frozen=True)
 class RealSilverParameters:
     """Identify the exact approval file for a single electrical publication."""
 
@@ -205,16 +210,19 @@ def _probe(evidence_fd, configuration):
 _SPARK_HANDLER = 'synthetic_spark_probe_v1'
 _BRONZE_HANDLER = 'synthetic_bronze_calibration_v1'
 _SILVER_HANDLER = 'synthetic_silver_calibration_v1'
+_EXECUTION_HANDLER = 'synthetic_h09_execution_v1'
 _REAL_SILVER_HANDLER = 'real_electrical_silver_v1'
 _REAL_GOLD_HANDLER = 'real_analytical_gold_v1'
 _REAL_H08_HANDLER = 'real_gold_visualization_v1'
 _REAL_SPARK_HANDLERS = {_REAL_SILVER_HANDLER: 'real_silver', _REAL_GOLD_HANDLER: 'real_gold',
                         _REAL_H08_HANDLER: 'real_h08'}
-_SPARK_HANDLERS = frozenset((_SPARK_HANDLER, _BRONZE_HANDLER, _SILVER_HANDLER, *_REAL_SPARK_HANDLERS))
+_SPARK_HANDLERS = frozenset((_SPARK_HANDLER, _BRONZE_HANDLER, _SILVER_HANDLER,
+                            _EXECUTION_HANDLER, *_REAL_SPARK_HANDLERS))
 _HANDLERS = MappingProxyType({'synthetic_probe_v1': (ProbeParameters, _probe),
                              _SPARK_HANDLER: (SparkProbeParameters, _spark_probe),
                              _BRONZE_HANDLER: (BronzeCalibrationParameters, _bronze_calibration),
                              _SILVER_HANDLER: (SilverCalibrationParameters, _spark_probe),
+                             _EXECUTION_HANDLER: (ExecutionParameters, _spark_probe),
                              _REAL_SILVER_HANDLER: (RealSilverParameters, _spark_probe),
                              _REAL_GOLD_HANDLER: (RealGoldParameters, _spark_probe),
                              _REAL_H08_HANDLER: (RealH08Parameters, _spark_probe)})
@@ -312,6 +320,10 @@ def _configuration(campaign, basetemp, run_id, handler, parameters, *, real_rese
             from tfm_lakehouse.silver_calibration import binding
 
             config['silver'] = binding(campaign, run_id, fresh=True)
+        if handler == _EXECUTION_HANDLER:
+            from tfm_lakehouse.execution_publication import plan
+
+            config['execution'] = plan(campaign, run_id)
     elif parameters.source_name is not None:
         config['source'] = _source(root / 'raw' / parameters.source_name)
     return config
@@ -641,7 +653,7 @@ def launch_workload(campaign: workspace.Campaign, basetemp: Path, run_id: str, *
 def launch_supervised_workload(campaign: workspace.Campaign, basetemp: Path, run_id: str, *,
                                handler: str, parameters: ProbeParameters | SparkProbeParameters |
                                BronzeCalibrationParameters | SilverCalibrationParameters | RealSilverParameters |
-                               RealGoldParameters | RealH08Parameters) -> dict:
+                               RealGoldParameters | RealH08Parameters | ExecutionParameters) -> dict:
     """Authorize a registered handler only after D44 checks and enforce D46."""
     from tfm_lakehouse.resource_watchdog import run_supervised_child
 

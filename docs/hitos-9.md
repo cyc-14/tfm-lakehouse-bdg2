@@ -1,8 +1,8 @@
 # Hito 9 — Integridad y recuperación integral
 
-**Estado:** H09.1 implementado y verificado con datos sintéticos. Recuperación
-integral pendiente. **Responsabilidad:** Carlos dirige la validación
-técnica; Irantzu revisa la semántica y trazabilidad.
+**Estado:** H09.1 verificado con datos sintéticos. H09.2 implementado y
+pendiente de validación integral supervisada. **Responsabilidad:** Carlos
+dirige la validación técnica e Irantzu revisa la semántica y trazabilidad.
 **Objetivos:** OE3, OE6. **Requisitos previos:** flujo H05–H08 implementado.
 
 ## Finalidad
@@ -114,6 +114,107 @@ y [`silver/historical_publication.py`](../src/tfm_lakehouse/silver/historical_pu
 Las pruebas nuevas están en
 [`tests/ingestion/test_historical_snapshot.py`](../tests/ingestion/test_historical_snapshot.py)
 y [`tests/silver/test_historical_publication.py`](../tests/silver/test_historical_publication.py).
+
+## H09.2 — Manifiesto de ejecución y publicación del conjunto
+
+El esquema `tfm-execution-manifest`, versión 1, admite el perfil reducido
+`synthetic-weather-chain-v1`. Cada ejecución corresponde a una campaña
+sintética D39 identificada y reservada para un solo uso. Requiere tres
+CSV inventados en `raw/` y los JAR locales del perfil Spark D46. Este
+perfil comprende diez tablas obligatorias. En Gold incluye observaciones
+y cobertura meteorológicas. El flujo real H07 incluye también los dos
+productos energéticos, que usan la Silver eléctrica, los límites IQR y
+el contexto. Mantiene su contrato y procedimiento de publicación.
+
+### Dependencias y evidencias
+
+| Producto obligatorio | Entradas directas |
+| --- | --- |
+| Bronze electricidad, metadatos y meteorología | El CSV correspondiente a cada tabla |
+| Silver eléctrica | Bronze electricidad |
+| Captura contextual | Silver eléctrica y Bronze metadatos |
+| Silver contextual | Captura contextual |
+| Captura meteorológica | Silver contextual y Bronze meteorología |
+| Silver meteorológica | Captura meteorológica |
+| Gold `weather_observations` | Silver meteorológica |
+| Gold `weather_coverage` | Gold `weather_observations`, releída de Delta |
+
+El manifiesto fija el identificador de ejecución y de cada publicación,
+los SHA-256 de los CSV, la identidad histórica de H09.1, los UUID y
+versiones Delta, los recuentos, las huellas de esquema, commit, ficheros
+y evidencias correspondientes, y los contratos aplicados. Cada arista
+fija el SHA-256 de la identidad exacta de su padre. En Gold las aristas
+también forman parte de la intención registrada en el commit. La
+conciliación registra las comprobaciones y sus referencias independientes.
+Por ejemplo, la conciliación H07 de cobertura contrasta la salida con
+la Silver meteorológica. Incluye la huella del perfil Spark y las
+huellas de recursos horarios observados por el proceso de transformación.
+La lectura histórica conserva los resultados publicados.
+
+### Publicación y selección
+
+1. Reservar una campaña D39 nueva. Preparar tres CSV de hasta 64 KiB
+   cada uno, llamados `electricity.csv`, `metadata.csv` y `weather.csv`,
+   y provisionar los JAR locales. Ejecutar `launch_execution(campaign)`.
+2. D46 reserva el expediente. Su proceso hijo usa las publicaciones
+   usuales de Bronze y Silver y crea dos destinos Gold exclusivos. El
+   hijo registra un candidato `verified-execution.json` después de
+   conciliar las salidas y comprobar el conjunto obligatorio.
+3. El supervisor contrasta el candidato y sus identidades tras el cierre
+   de Spark. Solo con `supervised_success` confirmado se promociona el
+   manifiesto a `accepted/manifest.json`. Se conserva su SHA-256 de
+   bytes, devuelto por `launch_execution`, junto con el identificador
+   de ejecución y de propietario. Los expedientes fallidos conservan
+   sus propios artefactos. Un identificador reservado es de un solo uso.
+4. Abrir la ejecución con `open_execution(spark, execution_id, owner_id,
+   expected_sha256)` y materializar las consultas dentro del bloque
+   `with`. El lector exige el SHA-256 externo y comprueba el candidato,
+   el cierre supervisado, las identidades y las tablas retenidas. La
+   selección es explícita. Cada archivo ausente, contrato incompatible
+   o identidad incorrecta provoca un rechazo.
+
+La promoción mueve un directorio de preparación exclusivo al nombre
+`accepted` dentro del mismo directorio en el sistema de archivos local
+de la campaña. Se sincronizan el fichero, el directorio de preparación
+y el directorio padre tras el renombrado. Una interrupción anterior al
+renombrado deja, como máximo, un candidato o un directorio de preparación.
+Si falla la sincronización posterior, se comunica que el nombre es visible
+y que la durabilidad de esa operación queda sin confirmar. Un destino
+aceptado se conserva. El protocolo coordina participantes locales y la
+transacción Delta cubre cada tabla por separado.
+
+Para leer una ejecución hay que conservar su manifiesto aceptado, el
+expediente de conciliación y supervisión y las identidades y tablas
+requeridas. Bronze admite commits posteriores si el snapshot fijado
+continúa íntegro. Las tablas derivadas se conservan como publicaciones
+inmutables en v0 y el manifiesto incluye sus capturas. La lectura no
+regenera, repara ni revierte tablas. Quedan pendientes la campaña de
+recuperación controlada entre varias generaciones y la validación ante
+pérdida física del almacenamiento.
+
+### Verificación sintética
+
+Pasaron 17 pruebas del manifiesto y de la promoción, 26 regresiones de
+lectores y del supervisor, y tres regresiones Gold. Una prueba auxiliar
+con el fixture meteorológico sellado de H09.1 concilió 32 observaciones y
+256 filas de cobertura en Delta. Comprobó la identidad del padre en la
+intención de cobertura. Un fallo inyectado en un destino separado dejó
+las observaciones en v0 y la cobertura y aceptación ausentes. Los
+marcadores Gold del primer destino conservaron sus bytes.
+
+La prueba integral sigue pendiente. Tres intentos con D46 terminaron
+con `ProcessLookupError` (`errno=3`) durante la medición de miembros.
+D46 invalidó las muestras de RSS y memoria, detuvo la carga y confirmó
+la recogida de procesos. Ninguno produjo un candidato verificado o un
+manifiesto aceptado. Quedan por acreditar el cierre supervisado de una
+ejecución completa y su selección tras un commit Bronze posterior.
+
+Los tres intentos duraron 7 min 48,85 s, 19,54 s y 1 min 44,69 s. D46
+observó picos de RSS de sesión de 2,59, 1,25 y 2,19 GiB, respectivamente.
+Los JUnit y las muestras que motivaron las paradas se conservan en el
+expediente privado `data/checks/h09-2/execution-manifest/`. Los máximos de
+GNU `time` del expediente corresponden a los comandos medidos y no
+agregan el árbol de procesos Spark.
 
 ## Entregables previstos
 
