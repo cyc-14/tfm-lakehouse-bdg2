@@ -1,7 +1,7 @@
 # Hito 9 — Integridad y recuperación integral
 
-**Estado:** H09.1 verificado con datos sintéticos. H09.2 implementado y
-pendiente de validación integral supervisada. **Responsabilidad:** Carlos
+**Estado:** H09.1 y H09.2 verificados en sus perfiles sintéticos.
+Recuperación integral pendiente. **Responsabilidad:** Carlos
 dirige la validación técnica e Irantzu revisa la semántica y trazabilidad.
 **Objetivos:** OE3, OE6. **Requisitos previos:** flujo H05–H08 implementado.
 
@@ -202,12 +202,11 @@ intención de cobertura. Un fallo inyectado en un destino separado dejó
 las observaciones en v0 y la cobertura y aceptación ausentes. Los
 marcadores Gold del primer destino conservaron sus bytes.
 
-La prueba integral sigue pendiente. Tres intentos con D46 terminaron
+Los tres primeros intentos de la prueba integral con D46 terminaron
 con `ProcessLookupError` (`errno=3`) durante la medición de miembros.
 D46 invalidó las muestras de RSS y memoria, detuvo la carga y confirmó
 la recogida de procesos. Ninguno produjo un candidato verificado o un
-manifiesto aceptado. Quedan por acreditar el cierre supervisado de una
-ejecución completa y su selección tras un commit Bronze posterior.
+manifiesto aceptado.
 
 Los tres intentos duraron 7 min 48,85 s, 19,54 s y 1 min 44,69 s. D46
 observó picos de RSS de sesión de 2,59, 1,25 y 2,19 GiB, respectivamente.
@@ -215,6 +214,39 @@ Los JUnit y las muestras que motivaron las paradas se conservan en el
 expediente privado `data/checks/h09-2/execution-manifest/`. Los máximos de
 GNU `time` del expediente corresponden a los comandos medidos y no
 agregan el árbol de procesos Spark.
+
+### Validación integral supervisada — H09.2.3
+
+El 02/12/2026 se ejecutó una campaña integral con el perfil sintético
+meteorológico y la corrección de muestreo D46 de H09.2.2. La prueba pasó.
+El manifiesto aceptado contiene las diez tablas en Delta v0 y fija sus
+identidades, contratos, dependencias directas y evidencias de conciliación.
+Bronze verificó 1 fila eléctrica, 16 de metadatos y 1 meteorológica.
+Cada tabla Silver, incluidas las dos capturas, verificó 16 filas.
+Gold concilió 16 observaciones y 256 filas de cobertura. El commit de
+cobertura fija la identidad exacta de las observaciones releídas de Delta.
+
+D46 confirmó `supervised_success` con código cero, muestras finales de
+procesos y disco válidas, ausencia de paradas y recogida completa. El
+manifiesto se aceptó con las huellas del candidato verificado y del cierre
+supervisado. Los casos separados de fallo temprano y de fallo tras el
+commit de observaciones Gold quedaron sin manifiesto integral aceptado.
+
+Después de avanzar las tres tablas Bronze a v1, la prueba seleccionó por
+ID y SHA-256 el conjunto original en v0 y comprobó sus esquemas y
+recuentos. Dentro del bloque verificado materializó la temperatura Bronze
+original de 12 °C, las 16 observaciones Gold con ese valor y la cobertura
+de la variable. Al salir volvió a comprobar las dependencias y el
+manifiesto conservó sus bytes. El perfil excluye los dos productos Gold
+energéticos. La recuperación entre generaciones sigue pendiente.
+
+La operación supervisada duró 680,22 s y el comando completo, 714,24 s.
+D46 conservó 681 muestras de procesos y 138 de almacenamiento. Registró
+un máximo de RSS de sesión muestreado de 2,73 GiB y de memoria efectiva
+del 35,87 %. La CPU sumó 1.142,59 s entre 5.205 pares de observaciones
+de la misma instancia de proceso. El extractor de métricas Spark alcanzó
+su límite de 64 MiB. Sus contadores describen el prefijo leído y el
+registro completo de eventos queda en el expediente privado H09.2.3.
 
 ## Entregables previstos
 

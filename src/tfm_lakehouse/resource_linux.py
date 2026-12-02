@@ -1,6 +1,7 @@
 """Linux measurements for the restricted workload sampler."""
 
 from contextlib import contextmanager
+from dataclasses import asdict, dataclass, field
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -15,6 +16,8 @@ class InvalidMeasurement(ValueError):
 
 
 READ_ERRORS = (OSError, ValueError, IndexError, workspace.WorkspaceError)
+EXIT_ERRORS = (FileNotFoundError, ProcessLookupError)
+DEAD_STATES = (b'Z', b'X', b'x')
 
 
 def issue(metric, error):
@@ -29,7 +32,48 @@ def issue(metric, error):
         'error': type(error).__name__,
         'errno': getattr(error, 'errno', None),
         'detail': str(error) if isinstance(error, InvalidMeasurement) else None,
+        **getattr(error, '_observation_evidence', {}),
     }
+
+
+@dataclass
+class _MemberObservation:
+    identity: supervisor.ProcessIdentity | None
+    operation: str
+    pidfd: int | None = None
+    pidfd_bound: bool = False
+    pidfd_exited: bool | None = None
+    metrics: dict = field(default_factory=dict)
+    membership: tuple | None = None
+    complete_while_live: bool = False
+
+    def poll_exit(self):
+        self.pidfd_exited = None
+        if self.pidfd is not None:
+            self.pidfd_exited = supervisor._pidfd_exited(self.pidfd)
+        return self.pidfd_exited
+
+    def confirm_exit(self):
+        try:
+            self.poll_exit()
+            return self.pidfd_bound and self.pidfd_exited and _confirmed_exit(self.identity, self.pidfd)
+        except READ_ERRORS:
+            return False
+
+    def evidence(self):
+        return {
+            'operation': self.operation,
+            'identity': asdict(self.identity) if self.identity is not None else None,
+            'pidfd_acquired': self.pidfd is not None,
+            'pidfd_bound': self.pidfd_bound,
+            'pidfd_exited': self.pidfd_exited,
+            'counters_complete': bool(self.metrics) and all(value is not None for value in self.metrics.values()),
+            'membership_verified': self.membership is not None,
+            'complete_while_live': self.complete_while_live,
+        }
+
+    def failure(self, metric, error, lifecycle='ambiguous'):
+        return {**issue(metric, error), **self.evidence(), 'lifecycle': lifecycle}
 
 
 def _uint(text):
@@ -58,22 +102,28 @@ class ProcessTracker:
                 skip.add(pid)
                 continue
             if current is not None and current.start_ticks != original.start_ticks:
-                self._problem(pid, 'pid_reused', 'Observed PID was reused', failures)
+                self._problem(pid, 'pid_reused', 'Observed PID was reused', failures, exited=exited)
                 skip.add(pid)
                 self._forget(pid)
-            elif exited or (current is not None and states[pid] in (b'Z', b'X', b'x')):
-                self.events.append({'pid': pid, 'start_ticks': original.start_ticks, 'kind': 'exited'})
+            elif exited or (current is not None and states[pid] in DEAD_STATES):
                 skip.add(pid)
-                # A live proc record with a readable original pidfd could be a
-                # replacement born within the very same kernel tick.
-                if current is not None and states[pid] not in (b'Z', b'X', b'x'):
-                    self._problem(pid, 'ambiguous_pid', 'Live PID after verified instance exited', failures)
-                self._forget(pid)
+                try:
+                    confirmed = exited and (current is None or (
+                        current == original and states[pid] in DEAD_STATES and _pidfd_names(fd, pid)))
+                except READ_ERRORS:
+                    confirmed = False
+                if exited:
+                    self.events.append({'pid': pid, 'start_ticks': original.start_ticks, 'kind': 'exited'})
+                if not confirmed:
+                    self._problem(pid, 'ambiguous_pid', 'Process exit or identity is ambiguous', failures, exited=exited)
+                if exited:
+                    self._forget(pid)
             elif current is None:
-                self._problem(pid, 'lost', 'Previously verified descendant is no longer observable', failures)
+                self._problem(pid, 'lost', 'Previously verified descendant is no longer observable', failures,
+                              exited=exited)
             elif current.session_id != original.session_id:
                 self._problem(pid, 'session_changed', 'Verified descendant changed session', failures,
-                              session_id=current.session_id, process_group=current.process_group)
+                              exited=exited, session_id=current.session_id, process_group=current.process_group)
                 skip.add(pid)
             elif current.process_group != original.process_group:
                 self.events.append({'pid': pid, 'start_ticks': original.start_ticks, 'kind': 'group_changed',
@@ -81,10 +131,12 @@ class ProcessTracker:
                                     'process_group': current.process_group})
         return skip
 
-    def _problem(self, pid, kind, detail, failures, **event):
-        original, _ = self.members[pid]
+    def _problem(self, pid, kind, detail, failures, *, exited=None, **event):
+        original, fd = self.members[pid]
         self.events.append(dict(event, pid=pid, start_ticks=original.start_ticks, kind=kind))
-        failures.append(dict(issue('process_membership', InvalidMeasurement(detail)), pid=pid))
+        sample = _MemberObservation(original, 'process_discovery', fd, fd is not None,
+                                    exited if fd is not None else None)
+        failures.append(dict(sample.failure('process_membership', InvalidMeasurement(detail)), pid=pid))
 
     def _forget(self, pid):
         _, fd = self.members.pop(pid)
@@ -114,16 +166,21 @@ def _discover(root, previous, tracker=None, *, outside_session=None):
             if not entry.name.isdecimal() or int(entry.name) == root.pid:
                 continue
             pid = int(entry.name)
+            tracked = tracker.members.get(pid) if tracker is not None else None
             try:
                 identity, fields = supervisor._process_stat(pid)
                 identities[pid] = identity
-                if tracker is not None and pid in tracker.members:
+                if tracked is not None:
                     states[pid] = fields[0]
-            except (FileNotFoundError, ProcessLookupError) as exc:
-                if pid in previous or (tracker is not None and pid in tracker.members):
-                    failures.append(issue('process_membership', exc))
             except READ_ERRORS as exc:
-                failures.append(issue('process_membership', exc))
+                if isinstance(exc, EXIT_ERRORS) and pid not in previous and tracked is None:
+                    continue
+                original, fd = tracked if tracked is not None else (previous.get(pid), None)
+                sample = _MemberObservation(original, 'process_discovery', fd, fd is not None)
+                # Discovery lacks the current sample even if inspect() can later prove exit.
+                confirmed = isinstance(exc, EXIT_ERRORS) and sample.confirm_exit()
+                lifecycle = 'confirmed_exit' if confirmed else 'ambiguous'
+                failures.append(dict(sample.failure('process_membership', exc, lifecycle), pid=pid))
 
     # A new session cannot be joined from outside. Descendants in it may
     # change group or be reparented. A visible descendant outside it is
@@ -176,18 +233,35 @@ def _membership(pid):
     raise InvalidMeasurement('Memory cgroup membership unavailable')
 
 
-def _read_member(identity, pidfd):
-    if supervisor._pidfd_exited(pidfd):
+def _pidfd_names(fd, pid):
+    """Check that a descriptor names this PID in the same procfs view as stat."""
+    supervisor._check_io()
+    lines = Path(f'/proc/self/fdinfo/{fd}').read_bytes().splitlines()
+    pids = [line.partition(b':')[2].strip() for line in lines if line.startswith(b'Pid:')]
+    return pids == [str(pid).encode('ascii')]
+
+
+def _read_member(sample, *, track_completion):
+    identity, pidfd = sample.identity, sample.pidfd
+    sample.operation = 'initial_pidfd_poll'
+    if sample.poll_exit():
         raise ProcessLookupError('Process exited before observing its resources')
+    sample.operation = 'initial_procfs'
     pid = identity.pid
     current, fields = supervisor._process_stat(pid)
     if current != identity:
         raise InvalidMeasurement('Process identity changed during sampling')
-    if fields[0] in (b'Z', b'X', b'x'):
+    if fields[0] in DEAD_STATES:
         raise ProcessLookupError('Process exited during sampling')
+    if pidfd is not None and not sample.pidfd_bound:
+        sample.operation = 'pidfd_binding'
+        named = _pidfd_names(pidfd, pid)
+        if sample.poll_exit() or not named:
+            raise InvalidMeasurement('Process descriptor could not be bound to the identity')
+        sample.pidfd_bound = True
 
     failures = []
-    metrics = {}
+    sample.operation = 'initial_counters'
     for metric, fields_to_read, units in (
         ('rss_bytes', (21,), os.sysconf('SC_PAGE_SIZE')),
         ('cpu_ticks', (11, 12), 1),
@@ -195,28 +269,66 @@ def _read_member(identity, pidfd):
         try:
             if units <= 0:
                 raise InvalidMeasurement('Invalid kernel measurement unit')
-            metrics[metric] = units * sum(_uint(fields[field].decode('ascii')) for field in fields_to_read)
+            sample.metrics[metric] = units * sum(_uint(fields[field].decode('ascii')) for field in fields_to_read)
         except READ_ERRORS as exc:
-            metrics[metric] = None
-            failures.append(issue(metric, exc))
-    membership = None
+            sample.metrics[metric] = None
+            failures.append((metric, exc, sample.operation))
+    sample.operation = 'cgroup_membership'
     try:
         first = _membership(pid)
         if first != _membership(pid):
             raise InvalidMeasurement('Process moved between memory cgroups')
-        membership = first
+        sample.membership = first
     except READ_ERRORS as exc:
-        failures.append(issue('cgroup_membership', exc))
+        failures.append(('cgroup_membership', exc, sample.operation))
 
-    _recheck_member(identity, pidfd)
-    return metrics, membership, failures
+    if track_completion and sample.pidfd_bound and sample.membership is not None and not failures:
+        # Seal the complete observation while the same process, session and
+        # descriptor are live. A later exit cannot repair a missing seal.
+        sample.operation = 'measurement_revalidation'
+        sample.pidfd_exited = None
+        _recheck_member(identity, pidfd)
+        sample.pidfd_exited = False
+        sample.complete_while_live = True
+    diagnostics = [dict(sample.failure(metric, error), operation=operation)
+                   for metric, error, operation in failures]
+    return diagnostics
+
+
+def _finish_member(sample, tracker, *, leader):
+    """Separate a rejected observation from any counter or membership diagnostics."""
+    pidfd = sample.pidfd
+    identity = sample.identity
+    try:
+        failures = _read_member(sample, track_completion=tracker is not None and not leader)
+    except EXIT_ERRORS as exc:
+        return _member_loss(sample, tracker, leader, exc), []
+    try:
+        sample.operation = 'identity_revalidation'
+        sample.pidfd_exited = None
+        _recheck_member(identity, pidfd)
+    except EXIT_ERRORS as exc:
+        loss = _member_loss(sample, tracker, leader, exc)
+        return loss, failures
+    return None, failures
+
+
+def _member_loss(sample, tracker, leader, exc):
+    confirmed = not leader and sample.confirm_exit()
+    lifecycle = 'confirmed_exit' if confirmed else 'ambiguous'
+    preserve = confirmed and sample.complete_while_live and tracker is not None
+    if confirmed and tracker is not None:
+        tracker.events.append(dict(sample.failure('process_membership', exc, lifecycle),
+                                   pid=sample.identity.pid, start_ticks=sample.identity.start_ticks,
+                                   kind='exited_during_member_sample', retained_measurements=preserve))
+    return None if preserve else sample.failure('process_membership', exc, lifecycle)
 
 
 def _recheck_member(identity, pidfd=None):
     current, fields = supervisor._process_stat(identity.pid)
     if current != identity:
         raise InvalidMeasurement('Process identity changed during sampling')
-    if fields[0] in (b'Z', b'X', b'x') or supervisor._pidfd_exited(pidfd):
+    if fields[0] in DEAD_STATES or supervisor._pidfd_exited(pidfd):
         raise ProcessLookupError('Process exited during sampling')
 
 
@@ -226,9 +338,23 @@ def _confirmed_exit(identity, pidfd):
         return False
     try:
         current, fields = supervisor._process_stat(identity.pid)
-    except (FileNotFoundError, ProcessLookupError):
+    except EXIT_ERRORS:
         return True
-    return current == identity and fields[0] in (b'Z', b'X', b'x')
+    return current == identity and fields[0] in DEAD_STATES and _pidfd_names(pidfd, identity.pid)
+
+
+def _check_leader(root, pidfd, *, final):
+    operation = 'leader_revalidation' if final else 'leader_verification'
+    sample = _MemberObservation(root, operation, pidfd, pidfd is not None)
+    try:
+        if sample.poll_exit() or supervisor._process_stat(root.pid)[0] != root:
+            state = 'changed during sampling' if final else 'is unavailable'
+            raise InvalidMeasurement(f'Verified session leader {state}')
+        if final:
+            _recheck_member(root, pidfd)
+    except READ_ERRORS as exc:
+        exc._observation_evidence = dict(sample.evidence(), lifecycle='ambiguous', pid=root.pid)
+        raise
 
 
 def processes(root, pidfd, previous, tracker=None):
@@ -237,35 +363,41 @@ def processes(root, pidfd, previous, tracker=None):
     memberships = {}
     # Check the session leader on both sides of the scan before returning any
     # measurement. Without its identity a reused numeric session proves nothing.
-    if supervisor._pidfd_exited(pidfd) or supervisor._process_stat(root.pid)[0] != root:
-        raise InvalidMeasurement('Verified session leader is unavailable')
+    _check_leader(root, pidfd, final=False)
     for pid, identity in sorted(members.items()):
+        leader = pid == root.pid
+        tracked = tracker.members.get(pid) if tracker is not None else None
+        fd = pidfd if leader else tracked[1] if tracked is not None else None
+        local_fd = not leader and tracked is None
+        sample = _MemberObservation(identity, 'identity_verification', fd, fd is not None)
         try:
             if pid in previous and previous[pid].start_ticks != identity.start_ticks:
                 raise InvalidMeasurement('Observed PID was reused')
-            if pid == root.pid:
-                metrics, membership, errors = _read_member(identity, pidfd)
-            else:
-                retained = tracker is not None and pid in tracker.members
-                fd = tracker.members[pid][1] if retained else supervisor._optional_pidfd(pid)
-                try:
-                    metrics, membership, errors = _read_member(identity, fd)
-                    if tracker is not None:
-                        tracker.members[pid] = (identity, fd)
-                        retained = True
-                finally:
-                    if fd is not None and not retained:
-                        os.close(fd)
-            observed[identity] = metrics
-            if membership is not None:
-                memberships[identity] = membership
-            for error in errors:
-                failures.append(dict(error, pid=pid))
+            if local_fd:
+                sample.operation = 'pidfd_acquisition'
+                sample.pidfd = supervisor._optional_pidfd(pid)
+            loss, errors = _finish_member(sample, tracker, leader=leader)
+            failures.extend(dict(error, pid=pid) for error in errors)
+            if loss is not None:
+                failures.append(dict(loss, pid=pid))
+                continue
+            if not leader and tracker is not None:
+                tracker.members[pid] = (identity, sample.pidfd)
+                local_fd = False
+            observed[identity] = sample.metrics
+            if sample.membership is not None:
+                memberships[identity] = sample.membership
         except READ_ERRORS as exc:
-            failures.append(dict(issue('process_membership', exc), pid=pid))
-    if supervisor._pidfd_exited(pidfd) or supervisor._process_stat(root.pid)[0] != root:
-        raise InvalidMeasurement('Verified session leader changed during sampling')
-    _recheck_member(root, pidfd)
+            failures.append(dict(sample.failure('process_membership', exc), pid=pid))
+        finally:
+            if local_fd and sample.pidfd is not None:
+                # Closing can fail. Keep the original error and never retry a close.
+                try:
+                    os.close(sample.pidfd)
+                except OSError as exc:
+                    failures.append(dict(sample.failure('process_membership', exc), pid=pid,
+                                         operation='pidfd_close'))
+    _check_leader(root, pidfd, final=True)
     return observed, memberships, failures
 
 
@@ -445,6 +577,7 @@ def cgroup_memory(memberships, leader_pid=None, leader_pidfd=None, tracker=None)
                 if chain[0]['reported_hierarchical_limit_bytes'] != min(finite, default=None):
                     failures.append(issue('cgroup_memory',
                                           InvalidMeasurement('Hidden or changing legacy cgroup limits')))
+    failures = [dict(error, operation='cgroup_hierarchy', hierarchy_verified=False) for error in failures]
     # It is unsafe to associate a successfully read hierarchy with a workload
     # whose member changed cgroups while the hierarchy was being read.
     for identity, expected in sorted(memberships.items(), key=lambda pair: pair[0].pid == leader_pid):
@@ -459,16 +592,13 @@ def cgroup_memory(memberships, leader_pid=None, leader_pidfd=None, tracker=None)
             # The hierarchy already includes this member's last observed
             # ancestors. Keep those measurements, validate every survivor, and
             # never waive loss of the session leader.
-            if not leader and isinstance(exc, (FileNotFoundError, ProcessLookupError)):
-                try:
-                    exited = _confirmed_exit(identity, fd)
-                except READ_ERRORS:
-                    exited = False
-                if exited:
-                    tracker.events.append({'pid': identity.pid, 'start_ticks': identity.start_ticks,
-                                           'kind': 'exited_during_cgroup_recheck'})
-                    continue
-            failures.append(dict(issue('cgroup_membership', exc), pid=identity.pid))
+            sample = _MemberObservation(identity, 'cgroup_revalidation', fd, fd is not None, membership=expected)
+            if not leader and isinstance(exc, EXIT_ERRORS) and sample.confirm_exit():
+                tracker.events.append({'pid': identity.pid, 'start_ticks': identity.start_ticks,
+                                       'kind': 'exited_during_cgroup_recheck'})
+                continue
+            failures.append(dict(sample.failure('cgroup_membership', exc), pid=identity.pid,
+                                 counters_complete=None, complete_while_live=None, hierarchy_verified=False))
     return list(groups.values()), failures
 
 
