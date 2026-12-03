@@ -127,7 +127,7 @@ def associate_synthetic_weather(spark, config, silver_publication_id, contextual
     """Verify sources and return evidence and a lazy synthetic association.
 
     Returned data and sources must remain available and unchanged through every
-    subsequent Spark action. This view is not a durable D36 capture.
+    subsequent Spark action. This view is not a durable weather capture.
     """
     root = iqr._workspace(workspace, config)
     contextual_evidence, context = contextual_reader.read_synthetic_contextual(

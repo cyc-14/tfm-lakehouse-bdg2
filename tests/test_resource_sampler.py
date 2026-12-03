@@ -389,7 +389,7 @@ def observation(monkeypatch):
             'temporary_filesystem': {'used_bytes': measured['tmp_bytes'],
                                      'available_bytes': measured['tmp_free_bytes']},
         }, [])
-        monkeypatch.setattr(recorder, '_processes', lambda _: ({'rss_bytes': measured['rss_bytes']}, {}))
+        monkeypatch.setattr(recorder, '_processes', lambda *args, **kwargs: ({'rss_bytes': measured['rss_bytes']}, {}))
         monkeypatch.setattr(recorder, '_memory', lambda *_: (MEMORY, {}, measured['effective_memory_fraction']))
         return recorder._observation(now, 'utc', 'periodic')
 
@@ -440,7 +440,7 @@ def test_deltas_use_process_instance_across_reparenting(monkeypatch):
     child = supervisor.ProcessIdentity(102, 1060, 101, 101, 101)
     observed = {LEADER: {'rss_bytes': 10, 'cpu_ticks': 12},
                 child: {'rss_bytes': 4, 'cpu_ticks': 10}}
-    monkeypatch.setattr(linux, 'processes', lambda *args: (observed, {}, []))
+    monkeypatch.setattr(linux, 'processes', lambda *args, **kwargs: (observed, {}, []))
     processes, _ = recorder._processes([])
     assert processes['rss_bytes'] == 14 and processes['matched_cpu_delta_seconds'] is None
     observed = {LEADER: {'rss_bytes': 10, 'cpu_ticks': 12},

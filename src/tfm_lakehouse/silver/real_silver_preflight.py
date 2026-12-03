@@ -166,5 +166,5 @@ def verify_real_silver_inputs(request: RealSilverRequest, *, authorized: RealSil
 
 
 def electrical_cohort() -> tuple[str, ...]:
-    """Return the shared, ordered H04 cohort for the real execution proposal."""
+    """Return the shared, ordered building cohort for the real execution proposal."""
     return APPROVED_BUILDINGS

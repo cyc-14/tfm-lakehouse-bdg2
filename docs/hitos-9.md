@@ -1,7 +1,9 @@
 # Hito 9 — Integridad y recuperación integral
 
-**Estado:** H09.1 y H09.2 verificados en sus perfiles sintéticos.
-Recuperación integral pendiente. **Responsabilidad:** Carlos
+**Estado:** se verificaron las identidades históricas, la publicación integral,
+la conciliación con el candidato B, la recuperación repetida de A y los fallos
+controlados tras Bronze y Silver en el perfil sintético meteorológico.
+Falta conciliar una segunda generación aceptada con A. **Responsabilidad:** Carlos
 dirige la validación técnica e Irantzu revisa la semántica y trazabilidad.
 **Objetivos:** OE3, OE6. **Requisitos previos:** flujo H05–H08 implementado.
 
@@ -188,9 +190,9 @@ expediente de conciliación y supervisión y las identidades y tablas
 requeridas. Bronze admite commits posteriores si el snapshot fijado
 continúa íntegro. Las tablas derivadas se conservan como publicaciones
 inmutables en v0 y el manifiesto incluye sus capturas. La lectura no
-regenera, repara ni revierte tablas. Quedan pendientes la campaña de
-recuperación controlada entre varias generaciones y la validación ante
-pérdida física del almacenamiento.
+regenera, repara ni revierte tablas. H09.2 deja para fases posteriores
+la recuperación controlada entre varias generaciones y la validación
+ante pérdida física del almacenamiento.
 
 ### Verificación sintética
 
@@ -238,7 +240,7 @@ recuentos. Dentro del bloque verificado materializó la temperatura Bronze
 original de 12 °C, las 16 observaciones Gold con ese valor y la cobertura
 de la variable. Al salir volvió a comprobar las dependencias y el
 manifiesto conservó sus bytes. El perfil excluye los dos productos Gold
-energéticos. La recuperación entre generaciones sigue pendiente.
+energéticos. Esta prueba cubrió la selección dentro de una generación.
 
 La operación supervisada duró 680,22 s y el comando completo, 714,24 s.
 D46 conservó 681 muestras de procesos y 138 de almacenamiento. Registró
@@ -247,6 +249,96 @@ del 35,87 %. La CPU sumó 1.142,59 s entre 5.205 pares de observaciones
 de la misma instancia de proceso. El extractor de métricas Spark alcanzó
 su límite de 64 MiB. Sus contadores describen el prefijo leído y el
 registro completo de eventos queda en el expediente privado H09.2.3.
+
+## H09.3 — Recuperación entre generaciones
+
+El 02/12/2026 se reutilizó en solo lectura la generación A aceptada en
+H09.2.3. A conserva sus tres tablas Bronze en v0 y v1. El manifiesto fija
+v0, que ya se materializó después de avanzar las tablas. Tras el nuevo
+intento se volvió a seleccionar A en solo lectura por ID y SHA-256 y
+coincidieron las huellas de sus 128 ficheros inventariados.
+
+La generación B se ejecutó una vez con las mismas huellas de los CSV y
+los mismos contratos. Su candidato verificable contiene diez commits
+Delta v0 con los recuentos de A. D46 detuvo la carga en la muestra
+periódica 655, durante el descubrimiento de procesos al cerrar Spark.
+El rastreador clasificó como ambigua la observación de la JVM Py4J.
+El descriptor seguía ligado y su consulta aún no indicaba salida. Las
+medidas obligatorias de RSS y memoria quedaron sin valor. D46 confirmó
+`monitoring_failure` y la recogida de procesos, con cero pendientes. El
+candidato y su prueba se conservaron. La selección de B fue rechazada
+porque carece de manifiesto aceptado.
+
+El comando duró 657,38 s. D46 conservó 655 muestras de procesos y 131 de
+almacenamiento. Sus máximos muestreados fueron 2,74 GiB de RSS de sesión
+y 36,89 % de memoria efectiva. Se sumaron 1.095,75 s de CPU en 4.998
+intervalos de la misma instancia de proceso. Los contadores Spark
+disponibles describen un prefijo del registro de eventos.
+
+### Validación independiente H09.3.3
+
+En una sesión Spark aislada se materializaron los diez productos de A,
+los del candidato B y, por segunda vez, los de A. Cada lectura de A usó
+`open_execution()` con el mismo identificador y SHA-256, consumió los
+datos dentro del bloque de verificación y volvió a comprobar las
+dependencias al salir. En ambas lecturas se seleccionó Bronze v0 aunque
+las tres tablas también conservaban v1. Se mantuvieron las versiones y
+las huellas de 128 ficheros de A y 108 de B durante la lectura y los dos
+intentos posteriores. B conservó `monitoring_failure` y el selector de
+ejecuciones aceptadas lo rechazó antes y después de la comparación.
+
+Los diez productos dieron cero diferencias en ambos sentidos al comparar
+multiconjuntos de filas con el esquema completo verificado. Coincidieron
+los contratos, las huellas de las entradas fijadas, los esquemas, los
+recuentos y los nulos. El método conserva la multiplicidad. Los datos del
+ensayo carecían de filas duplicadas en las columnas comparadas. Se
+verificaron los valores de `_bronze_source_uri`, `_bronze_snapshot_run_id`
+y `_bronze_table_path` frente a la reserva o publicación de origen antes
+de excluir esas columnas del multiconjunto. En Bronze solo se excluyó la
+URI. En Silver se excluyeron las tres. Gold se comparó con todas sus
+columnas. Cada producto conservó las identidades exactas de sus
+dependencias directas.
+
+El fallo controlado de Bronze ocurrió tras verificar la lectura del commit
+eléctrico v0 y antes de escribir metadatos. Quedó un solo commit y el
+informe Bronze registró el fallo original. La excepción exterior fue
+`IngestionError`. D46 confirmó `workload_failure`, la recogida del conductor
+y la salida de cuatro descendientes, con cero procesos pendientes. La JVM
+se recogió con código 0. No hubo parada de medición ni publicación integral.
+
+El intento de Silver se detuvo durante el arranque de Spark, en la muestra
+periódica 2. La lectura `initial_procfs` detectó una discordancia en la
+identidad de un proceso recién descubierto, antes de ligar su `pidfd`.
+El registro conserva la identidad esperada. D46 confirmó
+`monitoring_failure`, con RSS y memoria efectiva sin valor, y completó la
+recogida con cero procesos pendientes. El intento terminó antes del
+arranque confirmado de Spark, de la inyección y de cualquier commit.
+Las entradas de ambos intentos conservaron sus huellas. El expediente
+privado conserva los registros de los tres ensayos.
+
+Las sondas con procesos Linux reprodujeron cambios de PID padre y grupo
+entre el descubrimiento y la lectura inicial. El supervisor corrobora
+esos cambios si se mantienen el PID, el instante de inicio y la sesión,
+con una nueva lectura concordante y un `pidfd` vivo. Para un descendiente
+nuevo también exige que la lectura relativa al directorio procfs abierto
+antes del descubrimiento confirme la misma instancia. Se mantienen los
+controles de pertenencia, contadores y cgroup. Pasaron 44 pruebas
+focalizadas, incluidas las de rechazo por identidad o sesión no corroborada
+y las del cierre supervisado. El primer intento carece de la segunda
+identidad, así que sigue sin determinarse qué campo cambió entonces.
+
+En la nueva reserva, el fallo controlado tras Silver dejó cuatro commits
+v0. Se verificaron los tres Bronze y la lectura de las 16 filas del Silver
+eléctrico antes de inyectar el fallo al escribir su registro de finalización.
+El supervisor confirmó `workload_failure`, recogió al conductor y confirmó
+la salida de seis descendientes, con cero procesos pendientes. La JVM se
+recogió con código 0. No hubo parada de medición ni publicación integral.
+Se conservaron las huellas de las entradas y de los inventarios de A y B.
+B sigue excluido de la selección de ejecuciones aceptadas.
+
+El alcance sigue siendo el perfil sintético meteorológico. Los dos
+productos Gold energéticos y la recuperación física ante pérdida de
+almacenamiento quedan fuera de esta evidencia.
 
 ## Entregables previstos
 
@@ -257,15 +349,13 @@ registro completo de eventos queda en el expediente privado H09.2.3.
 
 ## Criterios de aceptación
 
-- [ ] Todas las tablas derivadas remiten a las versiones correctas de sus
-      entradas y a los contratos analíticos aprobados.
-- [ ] Un fallo entre varias tablas no se comunica como transacción global
-      satisfactoria; la recuperación identifica un conjunto completo anterior.
-- [ ] Las rutas de entrada y salida permanecen separadas e inalteradas.
-- [ ] Las reejecuciones presentan recuentos conciliados y cambios de versión
-      documentados.
-- [ ] Las pruebas cubren operaciones normales, fallos parciales, versiones
-      inaccesibles y manifiestos inválidos, con resultados ejecutados.
+| Criterio | Estado en el perfil sintético meteorológico |
+| --- | --- |
+| Todas las tablas derivadas remiten a las versiones correctas de sus entradas y a los contratos analíticos aprobados. | Verificado mediante los contratos de H09.1 y H09.2 y la materialización de A y del candidato B en H09.3.3. |
+| Un fallo entre varias tablas no se comunica como transacción global satisfactoria y la recuperación identifica un conjunto completo anterior. | Verificado. Se comprobó la ausencia de aceptación tras los fallos después de commits Bronze, Silver y Gold y tras la interrupción de la promoción. Se recuperó A dos veces. |
+| Las rutas de entrada y salida permanecen separadas e inalteradas. | Verificado mediante reservas D39 independientes e inventarios de versiones y huellas de entradas y publicaciones antes y después. |
+| Las reejecuciones presentan recuentos conciliados y cambios de versión documentados. | Parcial. A y el candidato B coinciden en recuento y contenido lógico. Las versiones Bronze v0 y v1 de A están documentadas. Falta cotejar A con una segunda generación aceptada. |
+| Las pruebas cubren operaciones normales, fallos parciales, versiones inaccesibles y manifiestos inválidos, con resultados ejecutados. | Verificado. La ejecución aceptada de A, los rechazos de versiones y manifiestos y los ensayos tras commits Bronze, Silver y Gold y durante la promoción tienen resultados conservados. |
 
 ## Issues de GitHub propuestos
 

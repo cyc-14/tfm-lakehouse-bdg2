@@ -1,11 +1,12 @@
 """Linux measurements for the restricted workload sampler."""
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, field
 import os
 from pathlib import Path, PurePosixPath
 import re
 import stat
+import time
 
 from tfm_lakehouse import resource_supervisor as supervisor
 from tfm_lakehouse import scalability_workspace as workspace
@@ -18,6 +19,7 @@ class InvalidMeasurement(ValueError):
 READ_ERRORS = (OSError, ValueError, IndexError, workspace.WorkspaceError)
 EXIT_ERRORS = (FileNotFoundError, ProcessLookupError)
 DEAD_STATES = (b'Z', b'X', b'x')
+MUTABLE_IDENTITY_FIELDS = {'parent_pid', 'process_group'}
 
 
 def issue(metric, error):
@@ -46,6 +48,10 @@ class _MemberObservation:
     metrics: dict = field(default_factory=dict)
     membership: tuple | None = None
     complete_while_live: bool = False
+    process_directory: int | None = None
+    discovery_ns: int | None = None
+    phase: str | None = None
+    identity_transition: dict | None = None
 
     def poll_exit(self):
         self.pidfd_exited = None
@@ -73,7 +79,10 @@ class _MemberObservation:
         }
 
     def failure(self, metric, error, lifecycle='ambiguous'):
-        return {**issue(metric, error), **self.evidence(), 'lifecycle': lifecycle}
+        evidence = {**issue(metric, error), **self.evidence(), 'lifecycle': lifecycle}
+        if self.identity_transition is not None:
+            evidence['identity_transition'] = self.identity_transition
+        return evidence
 
 
 def _uint(text):
@@ -89,8 +98,9 @@ class ProcessTracker:
         self.members = {}
         self.events = []
         self.suspects = ()
+        self.terminal_observations = []
 
-    def inspect(self, identities, states, failures):
+    def inspect(self, identities, states, failures, *, terminal_times=None, phase=None, retire=None):
         skip = set()
         self.events = []
         for pid, (original, fd) in list(self.members.items()):
@@ -104,20 +114,22 @@ class ProcessTracker:
             if current is not None and current.start_ticks != original.start_ticks:
                 self._problem(pid, 'pid_reused', 'Observed PID was reused', failures, exited=exited)
                 skip.add(pid)
-                self._forget(pid)
-            elif exited or (current is not None and states[pid] in DEAD_STATES):
+                self._retire(pid, retire)
+            elif not exited and current is not None and states[pid] in DEAD_STATES:
+                skip.add(pid)
+                self._terminal_pending(current, states[pid], failures,
+                                       (terminal_times or {}).get(pid), phase)
+            elif exited:
                 skip.add(pid)
                 try:
-                    confirmed = exited and (current is None or (
-                        current == original and states[pid] in DEAD_STATES and _pidfd_names(fd, pid)))
+                    confirmed = current is None or (
+                        current == original and states[pid] in DEAD_STATES and _pidfd_names(fd, pid))
                 except READ_ERRORS:
                     confirmed = False
-                if exited:
-                    self.events.append({'pid': pid, 'start_ticks': original.start_ticks, 'kind': 'exited'})
+                self.events.append({'pid': pid, 'start_ticks': original.start_ticks, 'kind': 'exited'})
                 if not confirmed:
                     self._problem(pid, 'ambiguous_pid', 'Process exit or identity is ambiguous', failures, exited=exited)
-                if exited:
-                    self._forget(pid)
+                self._retire(pid, retire)
             elif current is None:
                 self._problem(pid, 'lost', 'Previously verified descendant is no longer observable', failures,
                               exited=exited)
@@ -131,12 +143,75 @@ class ProcessTracker:
                                     'process_group': current.process_group})
         return skip
 
-    def _problem(self, pid, kind, detail, failures, *, exited=None, **event):
+    def _terminal_pending(self, current, state, failures, observed_ns, phase):
+        pid = current.pid
+        original, fd = self.members[pid]
+        polls = [{'operation': 'inspection', 'monotonic_ns': time.monotonic_ns(),
+                  'ready': False if fd is not None else None}]
+        names, fdinfo_error = None, None
+        if fd is not None:
+            try:
+                names = _pidfd_pids(fd)
+            except READ_ERRORS as exc:
+                fdinfo_error = issue('process_membership', exc)
+        matched = fd is not None and current == original and names == [str(pid)]
+        lifecycle = 'terminal_leader_pending' if matched else 'ambiguous'
+        self.terminal_observations.append({
+            **_MemberObservation(original, 'process_discovery', fd, matched, polls[0]['ready']).evidence(),
+            'pid': pid, 'retained_identity': asdict(original), 'current_identity': asdict(current),
+            'procfs_state': state.decode('ascii'), 'procfs_monotonic_ns': observed_ns, 'phase': phase,
+            'original_pidfd': fd, 'fdinfo_pids': names, 'fdinfo_error': fdinfo_error,
+            'pidfd_observations': polls, 'cgroup_verified': False, 'lifecycle': lifecycle,
+            'rediscovery_started': False,
+        })
+        kind = 'terminal_leader_pending' if matched else 'ambiguous_pid'
+        detail = ('Terminal thread-group leader without confirmed process exit' if matched
+                  else 'Process exit or identity is ambiguous')
+        self._problem(pid, kind, detail, failures, exited=False, lifecycle=lifecycle, bound=matched)
+
+    def _corroborate_terminal(self, failure, deadline_ns):
+        """Recheck a sole provisional fault using the same tracked descriptor."""
+        if (failure.get('lifecycle') != 'terminal_leader_pending' or time.monotonic_ns() >= deadline_ns):
+            return False
+        terminal = self.terminal_observations[-1]
+        identity, fd = self.members[failure['pid']]
+        ready = None
+        try:
+            supervisor._check_io()
+            ready = supervisor._pidfd_exited(fd)
+        except READ_ERRORS as exc:
+            terminal['corroboration_error'] = issue('process_membership', exc)
+        terminal['pidfd_observations'].append({
+            'operation': 'corroboration', 'monotonic_ns': time.monotonic_ns(), 'ready': ready})
+        if ready is False:
+            return False
+        confirmed = False
+        if ready:
+            try:
+                confirmed = _exit_matches_procfs(identity, fd)
+            except READ_ERRORS as exc:
+                terminal['corroboration_error'] = issue('process_membership', exc)
+        terminal['confirmation_monotonic_ns'] = time.monotonic_ns()
+        terminal['lifecycle'] = 'confirmed_exit' if confirmed else 'ambiguous'
+        if not confirmed:
+            failure['lifecycle'] = 'ambiguous'
+        if confirmed and terminal['confirmation_monotonic_ns'] < deadline_ns:
+            terminal['rediscovery_started'] = True
+            return True
+        return False
+
+    def _problem(self, pid, kind, detail, failures, *, exited=None, lifecycle='ambiguous', bound=None, **event):
         original, fd = self.members[pid]
         self.events.append(dict(event, pid=pid, start_ticks=original.start_ticks, kind=kind))
-        sample = _MemberObservation(original, 'process_discovery', fd, fd is not None,
+        sample = _MemberObservation(original, 'process_discovery', fd, fd is not None if bound is None else bound,
                                     exited if fd is not None else None)
-        failures.append(dict(sample.failure('process_membership', InvalidMeasurement(detail)), pid=pid))
+        failures.append(dict(sample.failure('process_membership', InvalidMeasurement(detail), lifecycle), pid=pid))
+
+    def _retire(self, pid, retire):
+        if retire is None:
+            self._forget(pid)
+        else:
+            retire.append(pid)
 
     def _forget(self, pid):
         _, fd = self.members.pop(pid)
@@ -155,9 +230,10 @@ class ProcessTracker:
             raise error
 
 
-def _discover(root, previous, tracker=None, *, outside_session=None):
+def _process_snapshot(root, previous, tracker, discoveries=None, anchors=None):
     identities = {root.pid: root}
     states = {}
+    terminal_times = {}
     failures = []
     supervisor._check_io()
     with os.scandir('/proc') as entries:
@@ -167,11 +243,26 @@ def _discover(root, previous, tracker=None, *, outside_session=None):
                 continue
             pid = int(entry.name)
             tracked = tracker.members.get(pid) if tracker is not None else None
+            directory = None
+            if anchors is not None and tracked is None:
+                try:
+                    # Keep the original procfs object across the numeric PID lookup.
+                    directory = os.open(f'/proc/{pid}', os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+                except OSError:
+                    # Without this anchor an unbound identity transition must fail closed.
+                    pass
             try:
                 identity, fields = supervisor._process_stat(pid)
                 identities[pid] = identity
+                if discoveries is not None and identity.session_id == root.session_id:
+                    discoveries[pid] = (directory, time.monotonic_ns())
+                    if directory is not None:
+                        anchors.callback(os.close, directory)
+                        directory = None
                 if tracked is not None:
                     states[pid] = fields[0]
+                    if fields[0] in DEAD_STATES:
+                        terminal_times[pid] = time.monotonic_ns()
             except READ_ERRORS as exc:
                 if isinstance(exc, EXIT_ERRORS) and pid not in previous and tracked is None:
                     continue
@@ -181,6 +272,9 @@ def _discover(root, previous, tracker=None, *, outside_session=None):
                 confirmed = isinstance(exc, EXIT_ERRORS) and sample.confirm_exit()
                 lifecycle = 'confirmed_exit' if confirmed else 'ambiguous'
                 failures.append(dict(sample.failure('process_membership', exc, lifecycle), pid=pid))
+            finally:
+                if directory is not None:
+                    os.close(directory)
 
     # A new session cannot be joined from outside. Descendants in it may
     # change group or be reparented. A visible descendant outside it is
@@ -206,12 +300,35 @@ def _discover(root, previous, tracker=None, *, outside_session=None):
         failures.append(issue('process_membership',
                               InvalidMeasurement('Descendant outside the verified session')))
     suspects = tuple(identities[pid] for pid in sorted(escaped))
+    return identities, states, terminal_times, members, suspects, failures
+
+
+def _discover(root, previous, tracker=None, *, outside_session=None, phase=None, deadline_ns=None,
+              discoveries=None, anchors=None):
+    # Defer descriptor retirement until the process set has been established.
+    # A corroborated exit permits a fresh scan, never reuse of provisional data.
+    if tracker is not None:
+        tracker.terminal_observations.clear()
+    for pass_number in (1, 2):
+        identities, states, terminal_times, members, suspects, failures = _process_snapshot(
+            root, previous, tracker, discoveries, anchors)
+        retire = []
+        if tracker is not None:
+            for pid in tracker.inspect(identities, states, failures, terminal_times=terminal_times,
+                                       phase=phase, retire=retire):
+                members.pop(pid, None)
+            if (pass_number == 1 and deadline_ns is not None and len(failures) == 1
+                    and tracker._corroborate_terminal(failures[0], deadline_ns)):
+                if discoveries is not None:
+                    anchors.close()
+                    discoveries.clear()
+                continue
+            tracker.suspects = suspects
+            for pid in retire:
+                tracker._forget(pid)
+        break
     if outside_session is not None:
         outside_session.extend(suspects)
-    if tracker is not None:
-        tracker.suspects = suspects
-        for pid in tracker.inspect(identities, states, failures):
-            members.pop(pid, None)
     return members, failures
 
 
@@ -233,12 +350,52 @@ def _membership(pid):
     raise InvalidMeasurement('Memory cgroup membership unavailable')
 
 
-def _pidfd_names(fd, pid):
-    """Check that a descriptor names this PID in the same procfs view as stat."""
+def _pidfd_pids(fd):
     supervisor._check_io()
     lines = Path(f'/proc/self/fdinfo/{fd}').read_bytes().splitlines()
-    pids = [line.partition(b':')[2].strip() for line in lines if line.startswith(b'Pid:')]
-    return pids == [str(pid).encode('ascii')]
+    return [line.partition(b':')[2].strip().decode('ascii') for line in lines if line.startswith(b'Pid:')]
+
+
+def _pidfd_names(fd, pid):
+    """Check that a descriptor names this PID in the same procfs view as stat."""
+    return _pidfd_pids(fd) == [str(pid)]
+
+
+def _corroborate_attributes(sample, current, fields):
+    original = sample.identity
+    old, new = asdict(original), asdict(current)
+    changed = [key for key, value in old.items() if new[key] != value]
+    detail = {'discovered': old, 'observed': new, 'mismatching_fields': changed,
+              'phase': sample.phase, 'process_state': fields[0].decode('ascii'),
+              'discovery_monotonic_ns': sample.discovery_ns, 'observed_monotonic_ns': time.monotonic_ns(),
+              'procfs_anchor': sample.process_directory is not None, 'pidfd_bound_before': sample.pidfd_bound,
+              'pidfd_ready_before_read': sample.pidfd_exited, 'corroborated': False}
+    sample.identity_transition = detail
+    error = InvalidMeasurement('Process identity changed during sampling')
+    fd, directory = sample.pidfd, sample.process_directory
+    if (original.pid == original.session_id or fd is None or fields[0] in DEAD_STATES
+            or not set(changed) <= MUTABLE_IDENTITY_FIELDS or (not sample.pidfd_bound and directory is None)):
+        raise error
+    if not _pidfd_names(fd, original.pid):
+        raise error
+    if sample.pidfd_bound:
+        verified, stat_fields = supervisor._process_stat(original.pid)
+    else:
+        # A fresh read through the directory opened before discovery cannot
+        # resolve a recycled numeric PID. A live matching pidfd ties both views.
+        supervisor._check_io()
+        with os.fdopen(os.open('stat', os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                               dir_fd=directory), 'rb') as stream:
+            verified, stat_fields = supervisor._parse_process_stat(original.pid, stream.read())
+    detail.update(corroboration_identity=asdict(verified), corroboration_state=stat_fields[0].decode('ascii'),
+                  corroboration_monotonic_ns=time.monotonic_ns(), pidfd_ready_after_read=sample.poll_exit())
+    if verified != current or stat_fields[0] in DEAD_STATES or detail['pidfd_ready_after_read']:
+        raise error
+    detail['corroborated'] = True
+    detail['corroborated_monotonic_ns'] = time.monotonic_ns()
+    sample.identity = current
+    sample.pidfd_bound = True
+    return stat_fields
 
 
 def _read_member(sample, *, track_completion):
@@ -250,7 +407,8 @@ def _read_member(sample, *, track_completion):
     pid = identity.pid
     current, fields = supervisor._process_stat(pid)
     if current != identity:
-        raise InvalidMeasurement('Process identity changed during sampling')
+        fields = _corroborate_attributes(sample, current, fields)
+        identity = sample.identity
     if fields[0] in DEAD_STATES:
         raise ProcessLookupError('Process exited during sampling')
     if pidfd is not None and not sample.pidfd_bound:
@@ -298,7 +456,6 @@ def _read_member(sample, *, track_completion):
 def _finish_member(sample, tracker, *, leader):
     """Separate a rejected observation from any counter or membership diagnostics."""
     pidfd = sample.pidfd
-    identity = sample.identity
     try:
         failures = _read_member(sample, track_completion=tracker is not None and not leader)
     except EXIT_ERRORS as exc:
@@ -306,7 +463,7 @@ def _finish_member(sample, tracker, *, leader):
     try:
         sample.operation = 'identity_revalidation'
         sample.pidfd_exited = None
-        _recheck_member(identity, pidfd)
+        _recheck_member(sample.identity, pidfd)
     except EXIT_ERRORS as exc:
         loss = _member_loss(sample, tracker, leader, exc)
         return loss, failures
@@ -336,6 +493,11 @@ def _confirmed_exit(identity, pidfd):
     """Require the original pidfd and reject a reused or ambiguous /proc PID."""
     if pidfd is None or not supervisor._pidfd_exited(pidfd):
         return False
+    return _exit_matches_procfs(identity, pidfd)
+
+
+def _exit_matches_procfs(identity, pidfd):
+    """Revalidate the identity after the original descriptor signals exit."""
     try:
         current, fields = supervisor._process_stat(identity.pid)
     except EXIT_ERRORS:
@@ -357,8 +519,15 @@ def _check_leader(root, pidfd, *, final):
         raise
 
 
-def processes(root, pidfd, previous, tracker=None):
-    members, failures = _discover(root, previous, tracker)
+def processes(root, pidfd, previous, tracker=None, *, phase=None, deadline_ns=None):
+    discoveries = {}
+    with ExitStack() as anchors:
+        members, failures = _discover(root, previous, tracker, phase=phase, deadline_ns=deadline_ns,
+                                      discoveries=discoveries, anchors=anchors)
+        return _measure_members(root, pidfd, previous, tracker, members, failures, discoveries, phase)
+
+
+def _measure_members(root, pidfd, previous, tracker, members, failures, discoveries, phase):
     observed = {}
     memberships = {}
     # Check the session leader on both sides of the scan before returning any
@@ -370,6 +539,8 @@ def processes(root, pidfd, previous, tracker=None):
         fd = pidfd if leader else tracked[1] if tracked is not None else None
         local_fd = not leader and tracked is None
         sample = _MemberObservation(identity, 'identity_verification', fd, fd is not None)
+        sample.process_directory, sample.discovery_ns = discoveries.get(pid, (None, None))
+        sample.phase = phase
         try:
             if pid in previous and previous[pid].start_ticks != identity.start_ticks:
                 raise InvalidMeasurement('Observed PID was reused')
@@ -381,9 +552,14 @@ def processes(root, pidfd, previous, tracker=None):
             if loss is not None:
                 failures.append(dict(loss, pid=pid))
                 continue
+            identity = sample.identity
             if not leader and tracker is not None:
                 tracker.members[pid] = (identity, sample.pidfd)
                 local_fd = False
+                if sample.identity_transition is not None:
+                    tracker.events.append({'kind': 'process_attributes_changed', 'pid': pid,
+                                           'membership_verified': sample.membership is not None,
+                                           **sample.identity_transition})
             observed[identity] = sample.metrics
             if sample.membership is not None:
                 memberships[identity] = sample.membership

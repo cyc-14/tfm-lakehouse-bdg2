@@ -31,7 +31,7 @@ def _publication_identity(selection: Mapping) -> tuple[str, int, str]:
 def transform_selected_electricity(
     bronze: DataFrame, *, selection: Mapping | None = None,
 ) -> DataFrame:
-    """Expand the approved 16 columns and append existing H05.2 diagnostics.
+    """Expand the approved 16 columns and append numeric quality diagnostics.
 
     No publication is chosen or read here. Optional selection is caller-supplied
     context; this function cannot establish that it describes the given frame.
@@ -41,7 +41,7 @@ def transform_selected_electricity(
 
 
 def _transform_electricity(bronze: DataFrame, buildings, selection: Mapping | None) -> DataFrame:
-    """Apply H05 semantics after the caller binds its publication cohort."""
+    """Apply electrical transformation after binding the publication cohort."""
     identity = _publication_identity(selection) if selection is not None else None
     result = electricity_to_long(bronze, buildings)
     if identity is not None:

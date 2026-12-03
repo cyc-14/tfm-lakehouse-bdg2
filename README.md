@@ -8,28 +8,28 @@ BDG2 no representa una cadena hotelera y sus edificios no se reclasifican como h
 
 ## Estado
 
-H01 verifica escritura y lectura Delta; H02 implementa Bronze para electricidad
-en formato ancho, metadatos y meteorología opcional. H03 dispone de herramientas
+El entorno verifica escritura y lectura Delta. Bronze admite electricidad
+en formato ancho, metadatos y meteorología opcional. Hay herramientas
 de caracterización y ejecuciones reales históricas contrastadas. Su evolución
 eléctrica v2 solo se ha probado con datos sintéticos; el cierre académico global
-de H03 sigue pendiente.
+de la caracterización sigue pendiente.
 
-[H04](docs/hitos-4.md) documenta una selección de 16 edificios reproducida
-con los CSV locales de BDG2. El contraste con el libro de trabajo y la
+Los CSV locales de BDG2 permitieron reproducir la [selección de 16 edificios](docs/hitos-4.md).
+El contraste con el libro de trabajo y la
 verificación independiente del archivo de distribución siguen pendientes.
-[H05](docs/hitos-5.md) implementa transformación eléctrica, interpretación numérica
+La [capa Silver eléctrica](docs/hitos-5.md) implementa transformación, interpretación numérica
 y temporal nominal, vínculo Bronze, publicación Silver, diagnóstico de calidad,
 motor IQR y publicación IQR versionada, con verificación sintética documentada.
 La orquestación Silver → IQR está implementada con verificación sintética
-parcial; el cierre formal de H05 está pendiente.
-[H06](docs/hitos-6.md) ha completado la validación técnica integrada con BDG2
+parcial. El cierre formal de la capa Silver eléctrica está pendiente.
+La [integración de contexto y meteorología](docs/hitos-6.md) ha completado la validación técnica con BDG2
 real. Silver eléctrica, IQR, contexto y meteorología disponen de
 publicaciones conciliadas y vinculadas a la misma instantánea Bronze.
-[H07](docs/hitos-7.md) documenta energía observada, perfiles nominales,
+La [capa Gold](docs/hitos-7.md) documenta energía observada, perfiles nominales,
 intensidad por superficie y cobertura meteorológica con cuatro tablas Gold
 conciliadas con BDG2 real. La metodología está pendiente de ratificación
 académica conjunta.
-[H08](docs/hitos-8.md) genera figuras reproducibles con Seaborn a partir
+La [visualización analítica](docs/hitos-8.md) genera figuras reproducibles con Seaborn a partir
 de las versiones Gold verificadas, con datos de trazado y pies de figura.
 
 El [registro de hitos](docs/milestones.md) es la referencia del estado actual.
@@ -67,7 +67,7 @@ env -u TFM_REAL_CONFIG .venv/bin/python -m pytest -q -m "not real_data and not p
 La primera sesión Spark descarga los JAR de Delta desde Maven; se necesita Java 17
 y acceso de red o la caché Ivy preparada. La configuración usa el mismo intérprete
 para driver y workers sin modificar la configuración global del sistema.
-La suite sintética incluye los dos casos Git corregidos en AUD-06; no inicializa
+La suite sintética verifica consultas Git de solo lectura y no inicializa
 repositorios. Para comprobar Spark/Delta sin descargas ni cambios en la caché
 histórica, utilizar el [perfil temporal con JAR locales](docs/hitos-1-2.md).
 
@@ -104,7 +104,7 @@ Delta siguen siendo transaccionales por tabla, no por el conjunto.
    las versiones Delta publicadas.
 3. La CLI ofrece `check-environment`, `ingest-bronze` e `inspect-bronze`.
    El orquestador sintético es el punto de entrada oficial Silver → IQR; las
-   publicaciones también admiten llamadas separadas. La guía [H05](docs/hitos-5.md#uso-de-la-api-de-publicación)
+   publicaciones también admiten llamadas separadas. La [guía de publicación Silver](docs/hitos-5.md#uso-de-la-api-de-publicación)
    muestra las llamadas y sus requisitos. El fixture público tiene dos columnas
    eléctricas y no cumple el requisito Silver de 16 edificios; por eso no se
    presenta como un ejemplo ejecutable de Silver/IQR.
@@ -112,7 +112,7 @@ Delta siguen siendo transaccionales por tabla, no por el conjunto.
    `not_accepted` indica que se publicó, pero algún edificio no superó la
    aceptación por población o cobertura. No equivale a un fallo de publicación.
    Consulta las coberturas y
-   señales por edificio en la guía H05. Ninguna anotación cambia las mediciones.
+   señales por edificio en la guía de publicación Silver. Ninguna anotación cambia las mediciones.
 
 ## Incorporar BDG2
 
@@ -142,9 +142,9 @@ Fuentes: [repositorio oficial](https://github.com/buds-lab/building-data-genome-
 
 - [Arquitectura, contratos, configuración y comandos](docs/hitos-1-2.md).
 - [Plan de hitos técnicos y *milestones* de GitHub](docs/milestones.md).
-- [Caracterización eléctrica y metadatos — H03](docs/h03-2-characterization.md).
-- [Meteorología y diagnóstico temporal — H03](docs/h03-3-weather-timezones.md).
-- [Electricidad Silver, calidad e IQR versionado — H05](docs/hitos-5.md).
-- [Metadatos, contexto y diagnóstico meteorológico — H06](docs/hitos-6.md).
+- [Caracterización eléctrica y metadatos](docs/h03-2-characterization.md).
+- [Meteorología y diagnóstico temporal](docs/h03-3-weather-timezones.md).
+- [Electricidad Silver, calidad e IQR versionado](docs/hitos-5.md).
+- [Metadatos, contexto y diagnóstico meteorológico](docs/hitos-6.md).
 - [Definiciones preparadas para los 12 *milestones*](docs/github-milestones.json).
 - [Fixtures sintéticos](tests/fixtures/README.md).

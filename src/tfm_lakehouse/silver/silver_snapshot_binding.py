@@ -1,4 +1,4 @@
-"""Bind an explicitly selected synthetic Bronze publication to H05.3."""
+"""Bind an explicitly selected synthetic Bronze publication to electrical Silver."""
 import json
 import hashlib
 import re
@@ -22,7 +22,7 @@ def transform_published_synthetic_electricity(
 ) -> tuple[dict, DataFrame]:
     """Read one named synthetic publication, then transform its electricity frame.
 
-    H02 validates each version, commit metadata, schema and count at read time.
+    The Bronze reader validates each version, commit metadata, schema and count.
     The returned Spark plan remains lazy: history and data must stay available.
     This interface cannot prove external source origin or prevent storage tampering.
     """

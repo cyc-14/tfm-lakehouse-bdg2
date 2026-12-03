@@ -48,7 +48,7 @@ def _validate_schema(frame: DataFrame) -> tuple[str, ...]:
 
 
 def summarize_electricity_quality(frame: DataFrame) -> DataFrame:
-    """Summarize existing H05.2 statuses by building and declared Bronze context.
+    """Summarize numeric quality statuses by building and declared Bronze context.
 
     Validation executes one Spark action and rejects unknown buildings or status
     values instead of filtering them. The returned aggregation is lazy; callers

@@ -119,7 +119,10 @@ def _process_stat(pid: int) -> tuple[ProcessIdentity, list[bytes]]:
     if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
         raise SupervisorError('Invalid PID')
     _check_io()
-    content = Path(f'/proc/{pid}/stat').read_bytes()
+    return _parse_process_stat(pid, Path(f'/proc/{pid}/stat').read_bytes())
+
+
+def _parse_process_stat(pid, content):
     end = content.rindex(b')')
     if not content.startswith(f'{pid} ('.encode()) or content[end + 1:end + 2] != b' ':
         raise ValueError('Invalid procfs stat record')

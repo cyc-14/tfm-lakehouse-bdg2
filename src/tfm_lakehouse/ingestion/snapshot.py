@@ -86,7 +86,7 @@ def read_bronze_snapshot(spark: SparkSession, config: BronzeConfig) -> tuple[dic
 def _read_verified_tables(
     spark: SparkSession, config: BronzeConfig, report: dict, path: Path,
 ) -> dict[str, DataFrame]:
-    """Read each published table at its recorded version under the H02 checks."""
+    """Read each published table at its verified recorded version."""
     frames = {}
     for item in report["tables"]:
         name = item["name"]

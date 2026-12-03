@@ -1,7 +1,9 @@
 """Synchronize real Linux process exits with the sampler's observation phases."""
 
 from contextlib import contextmanager
+from dataclasses import replace
 import errno
+import json
 import os
 from pathlib import Path
 import select
@@ -231,7 +233,7 @@ def test_confirmed_exit_with_incomplete_measurement_invalidates_policy_inputs(mo
         sample, groups = recorder._processes(failures)
         _, _, effective_memory = recorder._memory(groups, failures)
         assert sample['rss_bytes'] is None and effective_memory is None
-        assert {failure['metric'] for failure in failures} == {missing, 'process_membership'}
+        assert {failure['metric'] for failure in failures} == {missing, 'process_membership'}, failures
         fault = failures[-1]
         assert fault['lifecycle'] == 'confirmed_exit' and not fault['complete_while_live']
         assert child not in groups
@@ -260,3 +262,149 @@ def test_zero_exit_with_latched_invalid_measurement_is_not_supervised_success():
               'outcome_received': True, 'exit_code': 0,
               'first_stop': {'kind': 'monitoring', 'reason': 'invalid:rss_bytes'}}
     assert watchdog._status(report, {'stop_required': False}) == 'monitoring_failure'
+
+
+_ATTRIBUTE_SESSION = """
+import ctypes, os, sys
+
+assert ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) == 0  # PR_SET_CHILD_SUBREAPER
+mode = sys.argv[1]
+read_worker, write_worker = os.pipe()
+read_parent, write_parent = os.pipe()
+
+def worker():
+    pid = os.fork()
+    if pid == 0:
+        os.close(write_worker)
+        os.close(write_parent)
+        print(os.getpid(), flush=True)
+        os.read(read_worker, 1)
+        os._exit(0)
+    return pid
+
+if mode == 'parent_pid':
+    intermediate = os.fork()
+    if intermediate == 0:
+        worker()
+        os.close(write_parent)
+        os.read(read_parent, 1)
+        os._exit(0)
+else:
+    pid = worker()
+sys.stdin.readline()
+if mode == 'parent_pid':
+    os.close(write_parent)
+    assert os.waitpid(intermediate, 0)[1] == 0
+else:
+    os.setpgid(pid, pid)
+print('changed', flush=True)
+sys.stdin.readline()
+os.close(write_worker)
+print(os.waitpid(-1, 0)[1], flush=True)
+"""
+
+
+@pytest.mark.parametrize('field', ['parent_pid', 'process_group'])
+@pytest.mark.parametrize('tracked', [False, True])
+def test_real_process_attribute_change_preserves_verified_membership(monkeypatch, field, tracked):
+    with subprocess.Popen([sys.executable, '-I', '-B', '-S', '-c', _ATTRIBUTE_SESSION, field],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, start_new_session=True) as proc:
+        root = supervisor.read_process_identity(proc.pid)
+        before = supervisor.read_process_identity(int(_line(proc.stdout)))
+        root_fd = os.pidfd_open(root.pid)
+        tracker = linux.ProcessTracker()
+        changed = False
+        old_read = supervisor._process_stat
+        calls = 0
+
+        def transition(pid):
+            nonlocal calls, changed
+            if pid == before.pid:
+                calls += 1
+                if calls == 2:
+                    proc.stdin.write('change\n')
+                    proc.stdin.flush()
+                    assert _line(proc.stdout) == 'changed'
+                    changed = True
+            return old_read(pid)
+
+        try:
+            previous = {}
+            if tracked:
+                observed, _, rejected = linux.processes(root, root_fd, {}, tracker)
+                assert not rejected and before in observed
+                previous = {identity.pid: identity for identity in observed}
+            with monkeypatch.context() as patch:
+                patch.setattr(supervisor, '_process_stat', transition)
+                observed, memberships, failures = linux.processes(root, root_fd, previous, tracker, phase='periodic')
+            after = old_read(before.pid)[0]
+            assert changed and after != before
+            assert not failures and after in observed and after in memberships
+            assert observed[after]['rss_bytes'] > 0 and observed[after]['cpu_ticks'] >= 0
+            _, errors = linux.cgroup_memory(memberships, root.pid, root_fd, tracker)
+            assert not errors
+            event, = [event for event in tracker.events if event['kind'] == 'process_attributes_changed']
+            assert event['mismatching_fields'] == [field] and event['corroborated']
+            assert event['phase'] == 'periodic' and event['observed_monotonic_ns'] >= event['discovery_monotonic_ns']
+            print(json.dumps({'previously_tracked': tracked, **event}))
+        finally:
+            proc.stdin.close()
+            try:
+                if changed:
+                    assert _line(proc.stdout) == '0'
+                assert proc.wait(timeout=5) == 0
+            finally:
+                tracker.close()
+                os.close(root_fd)
+
+
+@pytest.mark.parametrize('fault,field', [
+    ('instance', 'start_ticks'), ('session', 'session_id'), ('wrong_pidfd', 'process_group'),
+    ('missing_anchor', 'process_group'), ('same_tick_reuse', 'process_group'),
+])
+def test_initial_procfs_rejects_unproven_instance_or_session(monkeypatch, fault, field):
+    with _session() as (root, root_fd, child, tracker, reap):
+        read, acquire, open_fd = supervisor._process_stat, supervisor._optional_pidfd, os.open
+        calls = 0
+        value = getattr(child, field) + 1
+
+        def stat(pid):
+            nonlocal calls
+            if pid != child.pid:
+                return read(pid)
+            calls += 1
+            identity, fields = read(pid)
+            if calls == 2:
+                if fault == 'same_tick_reuse':
+                    reap()
+                return replace(identity, **{field: value}), fields
+            return identity, fields
+
+        def pidfd(pid):
+            if pid == child.pid and fault in ('wrong_pidfd', 'same_tick_reuse'):
+                return os.dup(root_fd)
+            return acquire(pid)
+
+        def open_path(path, flags, *args, **kwargs):
+            if fault == 'missing_anchor' and path == f'/proc/{child.pid}' and flags & os.O_PATH:
+                raise PermissionError(errno.EACCES, 'injected inaccessible procfs directory')
+            return open_fd(path, flags, *args, **kwargs)
+
+        if fault == 'same_tick_reuse':
+            # Simulate the new pidfd naming the numeric PID. Its predecessor's
+            # real procfs directory remains pinned and cannot read the replacement.
+            monkeypatch.setattr(linux, '_pidfd_names', lambda fd, pid: True)
+        monkeypatch.setattr(supervisor, '_process_stat', stat)
+        monkeypatch.setattr(supervisor, '_optional_pidfd', pidfd)
+        monkeypatch.setattr(os, 'open', open_path)
+        observed, memberships, failures = linux.processes(root, root_fd, {}, tracker, phase='periodic')
+        assert child.pid not in tracker.members
+        assert all(identity.pid != child.pid for identity in (*observed, *memberships))
+        failure, = failures
+        evidence = failure['identity_transition']
+        assert failure['operation'] == 'initial_procfs' and failure['lifecycle'] == 'ambiguous'
+        assert failure['pidfd_acquired'] and not failure['pidfd_bound'] and not failure['counters_complete']
+        assert evidence['mismatching_fields'] == [field] and not evidence['corroborated']
+        assert evidence['phase'] == 'periodic' and evidence['observed'][field] == value
+        if fault == 'same_tick_reuse':
+            assert failure['errno'] in (errno.ENOENT, errno.ESRCH)

@@ -255,10 +255,11 @@ class ResourceSampler:
         self.last_storage_ns = None
         self.summary = None
 
-    def _processes(self, failures):
+    def _processes(self, failures, *, phase=None, deadline_ns=None):
         data = _capture('process_membership', lambda: linux.processes(
             self.identity, self.pidfd,
-            {pid: identity for (pid, _), (identity, _) in self.previous.items()}, self.members), failures)
+            {pid: identity for (pid, _), (identity, _) in self.previous.items()}, self.members,
+            phase=phase, deadline_ns=deadline_ns), failures)
         if self.member_observer is not None:
             self.member_observer(self.members)
         if data is None:
@@ -465,7 +466,7 @@ class ResourceSampler:
             late.append('process_sampling_interval')
         if now >= self.next_process_ns:
             self.next_process_ns = _advance(self.next_process_ns, now, PROCESS_INTERVAL_NS)
-        process, memberships = self._processes(failures)
+        process, memberships = self._processes(failures, phase=phase, deadline_ns=now + PROCESS_INTERVAL_NS)
         if work is not None:
             work.check()
             work.stage('system_and_cgroup_memory')
@@ -506,7 +507,7 @@ class ResourceSampler:
         self._aggregate(assessment.warnings, stops, values)
         storage_refreshed = self.last_storage_ns != storage_ns
         self.last_storage_ns = storage_ns
-        return {
+        record = {
             'contract_version': 1, 'sequence': self.sample_count + 1, 'phase': phase,
             'utc': utc, 'monotonic_ns': now, 'finished_monotonic_ns': finished,
             'elapsed_at_monotonic_ns': elapsed_at,
@@ -517,6 +518,9 @@ class ResourceSampler:
             'policy_inputs': values, 'measurement_failures': failures,
             'assessment': {'warnings': assessment.warnings, 'stops': stops, 'stop_required': bool(stops)},
         }
+        if self.members.terminal_observations:
+            record['terminal_observations'] = self.members.terminal_observations.copy()
+        return record
 
     def observe(self, phase, work):
         """Write one observation and retain prior records if an append fails."""

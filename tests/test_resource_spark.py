@@ -246,8 +246,8 @@ def test_registered_spark_injected_rss_stop_preserves_partial_evidence(prepared_
     assess, collect = sampling.assess, sampling.ResourceSampler._processes
     fired = Event()
 
-    def observed(owner, *args):
-        processes, membership = collect(owner, *args)
+    def observed(owner, *args, **kwargs):
+        processes, membership = collect(owner, *args, **kwargs)
         if processes and len(list(evidence.glob('spark-worker-*.json'))) >= 2:
             try:
                 workers = {json.loads(path.read_bytes())['worker']['pid']
