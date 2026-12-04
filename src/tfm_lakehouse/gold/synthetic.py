@@ -44,7 +44,11 @@ def _publish_weather(spark, campaign, source, dependencies):
     """Re-read observations from Delta for coverage, and reconcile both before sealing."""
     destination = workspace.validate_authorized_campaign(campaign) / 'gold'
     execution_id = campaign.campaign_id
-    destination.mkdir(mode=0o700)
+    if workspace.protected_view(campaign.root):
+        iqr._require(destination.is_dir() and not any(destination.iterdir()),
+                     'Reserved Gold mount contains existing products')
+    else:
+        destination.mkdir(mode=0o700)
     observations, coverage = PRODUCTS
     output = analytics.weather_observations(source)
     intent = intent_for(execution_id, observations, dependencies, output.schema.jsonValue())

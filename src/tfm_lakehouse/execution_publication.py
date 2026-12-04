@@ -26,7 +26,10 @@ def plan(campaign, run_id):
     root = campaign.root
     config = manifest.config_for(root)
     workspace.validate_synthetic_config(root, config)
-    manifest.require(not os.path.lexists(config.namespace) and not os.path.lexists(root / 'gold'),
+    gold_path = root / 'gold'
+    fresh_gold = (gold_path.is_dir() and not any(gold_path.iterdir()) if workspace.protected_view(root)
+                  else not os.path.lexists(gold_path))
+    manifest.require(not os.path.lexists(config.namespace) and fresh_gold,
                      'Execution destination is already used')
     manifest.require(all(not os.path.lexists(root / namespace / campaign.campaign_id)
                          for namespace in manifest.NAMESPACES.values()),
@@ -52,8 +55,16 @@ def _verify_grant(campaign, evidence_fd, configuration):
 
 def execute(spark, campaign, evidence_fd, configuration):
     """Run inside the existing Spark supervisor and leave only a verified candidate."""
-    root, execution_id = campaign.root, campaign.campaign_id
     _verify_grant(campaign, evidence_fd, configuration)
+    record = _build_candidate(spark, campaign, configuration)
+    supervisor._write_record(evidence_fd, manifest.VERIFIED, record)
+    supervisor._write_record(evidence_fd, manifest.PROOF, {
+        'execution_id': campaign.campaign_id, 'verified_sha256': supervisor._digest(record)})
+
+
+def _build_candidate(spark, campaign, configuration):
+    """Produce the same data products after the caller verifies its launch grant."""
+    root, execution_id = campaign.root, campaign.campaign_id
     plan_binding = configuration['execution']
     manifest.require(plan(campaign, configuration['run_id']) == plan_binding,
                      'Execution source or destination differs from the authorized plan')
@@ -89,9 +100,7 @@ def execute(spark, campaign, evidence_fd, configuration):
     }
     manifest.validate(record, execution_id, accepted=False)
     manifest.verify_retained(root, execution_id, record)
-    supervisor._write_record(evidence_fd, manifest.VERIFIED, record)
-    supervisor._write_record(evidence_fd, manifest.PROOF, {
-        'execution_id': execution_id, 'verified_sha256': supervisor._digest(record)})
+    return record
 
 
 def verify_result(evidence_fd, result):
@@ -165,8 +174,48 @@ def _publish(evidence, record):
             raise manifest.ExecutionError('Acceptance is visible but directory durability was not confirmed') from exc
 
 
-def launch_execution(campaign: workspace.Campaign) -> str:
-    """Accept one new campaign after D46 completion and return its manifest SHA-256."""
+def _launch_protected(campaign, workload_user):
+    from tfm_lakehouse import protected_execution_proof as protected
+    from tfm_lakehouse import protected_execution_systemd as systemd
+    from tfm_lakehouse import resource_spark
+
+    root = campaign.root
+    configuration = supervisor._configuration(
+        campaign, root / 'temp' / 'pytest-protected-execution', _RUN,
+        supervisor._EXECUTION_HANDLER, supervisor.ExecutionParameters())
+    configuration['spark'] = resource_spark.spark_profile(root, 'workload')
+    evidence = supervisor.reserve_evidence(campaign, _RUN)
+    with supervisor._directory(evidence) as fd:
+        try:
+            request, safety = systemd.run(campaign, evidence, configuration, workload_user)
+            scratch = root / 'evidence' / 'workload'
+            candidate, _ = manifest.read_record(scratch / 'candidate.json')
+            application, _ = manifest.read_record(scratch / 'application.json')
+            release, _ = manifest.read_record(evidence / 'release.json')
+            manifest.validate(candidate, campaign.campaign_id, accepted=False)
+            proof = protected.make_record(root, request, release, candidate, application, safety)
+            supervisor._write_record(fd, manifest.VERIFIED, candidate)
+            supervisor._write_record(fd, protected.RECORD, proof)
+            record = protected.accepted_record(root, campaign.campaign_id, evidence)
+            manifest.validate(record, campaign.campaign_id, accepted=True)
+        except BaseException as error:
+            try:
+                supervisor._write_record(fd, 'failure.json', {
+                    'status': 'protected_execution_failed', 'type': type(error).__name__,
+                    'message': str(error)[:2000],
+                    'notes': getattr(error, '__notes__', []),
+                })
+            except BaseException as secondary:
+                supervisor._note(error, 'Could not retain protected execution failure', secondary)
+            raise
+    _publish(evidence, record)
+    return supervisor._digest(record)
+
+
+def launch_execution(campaign: workspace.Campaign, *, workload_user: str | None = None) -> str:
+    """Publish a managed execution or use the existing session protocol for legacy callers."""
+    if workload_user is not None:
+        return _launch_protected(campaign, workload_user)
     launched = supervisor.launch_supervised_workload(
         campaign, campaign.root / 'temp' / 'pytest-h09-execution', _RUN,
         handler=supervisor._EXECUTION_HANDLER, parameters=supervisor.ExecutionParameters(),
@@ -180,6 +229,14 @@ def launch_execution(campaign: workspace.Campaign) -> str:
     return supervisor._digest(accepted)
 
 
+def _reconstruct(root, execution_id, version):
+    if version == 2:
+        from tfm_lakehouse import protected_execution_proof as protected
+
+        return protected.accepted_record(root, execution_id, root / 'evidence' / _RUN)
+    return _accepted_record(root, execution_id)
+
+
 def _select(execution_id, owner_id, expected_sha256):
     manifest.require(manifest._hash(expected_sha256), 'A trusted manifest SHA-256 is required')
     try:
@@ -191,7 +248,7 @@ def _select(execution_id, owner_id, expected_sha256):
     manifest.require(digest == expected_sha256, 'Accepted execution manifest SHA-256 differs')
     manifest.validate(accepted, execution_id, accepted=True)
     try:
-        manifest.require(digest == supervisor._digest(_accepted_record(root, execution_id)),
+        manifest.require(digest == supervisor._digest(_reconstruct(root, execution_id, accepted['contract_version'])),
                          'Accepted manifest differs from supervised completion')
     except (OSError, KeyError, TypeError, ValueError, iqr.IQRPublicationError, bronze.SnapshotError) as exc:
         raise manifest.ExecutionError('Required execution dependency is missing or differs') from exc
@@ -232,5 +289,6 @@ def open_execution(spark, execution_id: str, owner_id: str, expected_sha256: str
             raise manifest.ExecutionError('Required execution table cannot be materialized') from exc
         yield accepted, frames
         manifest.require(manifest.read_record(path)[1] == expected_sha256, 'Accepted manifest changed during use')
-        manifest.require(supervisor._digest(_accepted_record(root, execution_id)) == expected_sha256,
+        manifest.require(supervisor._digest(_reconstruct(root, execution_id, accepted['contract_version'])) ==
+                         expected_sha256,
                          'Execution dependencies changed during use')

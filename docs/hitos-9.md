@@ -3,7 +3,8 @@
 **Estado:** se verificaron las identidades históricas, la publicación integral,
 la conciliación con el candidato B, la recuperación repetida de A y los fallos
 controlados tras Bronze y Silver en el perfil sintético meteorológico.
-Falta conciliar una segunda generación aceptada con A. **Responsabilidad:** Carlos
+La segunda generación sigue pendiente de aceptación y conciliación con A tras
+una parada del supervisor durante su ejecución. **Responsabilidad:** Carlos
 dirige la validación técnica e Irantzu revisa la semántica y trazabilidad.
 **Objetivos:** OE3, OE6. **Requisitos previos:** flujo H05–H08 implementado.
 
@@ -336,6 +337,41 @@ recogió con código 0. No hubo parada de medición ni publicación integral.
 Se conservaron las huellas de las entradas y de los inventarios de A y B.
 B sigue excluido de la selección de ejecuciones aceptadas.
 
+### Intento de validar una segunda generación
+
+El 3 de diciembre de 2026 se ejecutó una sola campaña nueva con las mismas
+huellas de entrada y el mismo perfil sintético. Se conservaron ocho commits
+v0, tres Bronze y cinco Silver. La publicación meteorológica quedó con
+intención y commit, sin registro de finalización. El supervisor detuvo la
+carga en la muestra periódica de secuencia 474. El sistema devolvió `ESRCH` al abrir el descriptor
+de un descendiente recién descubierto. La muestra quedó sin RSS de sesión
+ni fracción de memoria efectiva. El primer motivo de parada fue
+`invalid:rss_bytes`. El registro conserva la identidad del descubrimiento.
+No se llegó a ligar un descriptor ni a obtener una medición de ese proceso.
+
+El resultado fue `monitoring_failure` confirmado. El supervisor recogió
+al conductor y confirmó la salida de siete descendientes, con cero procesos
+supervisados pendientes. La JVM se recogió con código 143 tras la parada.
+La campaña terminó antes de los dos commits Gold y sin prueba candidata,
+manifiesto aceptado ni muestras terminales. Las entradas nuevas conservaron
+sus huellas y se verificó la integridad de los 128 ficheros inventariados
+de A y los 108 del candidato histórico B. B sigue excluido de la selección.
+
+El comando duró 479,39 s. Los máximos muestreados fueron 2,63 GiB de RSS
+de sesión y 37,76 % de memoria efectiva. La suma de CPU fue de 808,19 s
+en 3.561 intervalos entre muestras de la misma instancia de proceso.
+Las métricas Spark corresponden a un prefijo de 10.135 eventos. El registro
+de eventos generado durante la carga queda conservado en el expediente.
+
+La parada protege la atribución de recursos y la selección de publicaciones.
+Los ensayos acreditan esas garantías en fallos controlados y en la primera
+ejecución aceptada. La pérdida de visibilidad de procesos entre el
+descubrimiento y la apertura del descriptor sigue limitando la
+repetibilidad integral. Las paradas relacionadas con la observación de
+procesos justifican una revisión metodológica autorizada antes de otra
+campaña. Debe examinar qué cobertura puede demostrarse con este método y
+qué evidencia hace falta para aceptar una ejecución.
+
 El alcance sigue siendo el perfil sintético meteorológico. Los dos
 productos Gold energéticos y la recuperación física ante pérdida de
 almacenamiento quedan fuera de esta evidencia.
@@ -354,7 +390,7 @@ almacenamiento quedan fuera de esta evidencia.
 | Todas las tablas derivadas remiten a las versiones correctas de sus entradas y a los contratos analíticos aprobados. | Verificado mediante los contratos de H09.1 y H09.2 y la materialización de A y del candidato B en H09.3.3. |
 | Un fallo entre varias tablas no se comunica como transacción global satisfactoria y la recuperación identifica un conjunto completo anterior. | Verificado. Se comprobó la ausencia de aceptación tras los fallos después de commits Bronze, Silver y Gold y tras la interrupción de la promoción. Se recuperó A dos veces. |
 | Las rutas de entrada y salida permanecen separadas e inalteradas. | Verificado mediante reservas D39 independientes e inventarios de versiones y huellas de entradas y publicaciones antes y después. |
-| Las reejecuciones presentan recuentos conciliados y cambios de versión documentados. | Parcial. A y el candidato B coinciden en recuento y contenido lógico. Las versiones Bronze v0 y v1 de A están documentadas. Falta cotejar A con una segunda generación aceptada. |
+| Las reejecuciones presentan recuentos conciliados y cambios de versión documentados. | Parcial. A y el candidato histórico B coinciden en recuento y contenido lógico. Las versiones Bronze v0 y v1 de A están documentadas. El nuevo intento se detuvo durante la supervisión y sigue pendiente conciliar una segunda generación aceptada. |
 | Las pruebas cubren operaciones normales, fallos parciales, versiones inaccesibles y manifiestos inválidos, con resultados ejecutados. | Verificado. La ejecución aceptada de A, los rechazos de versiones y manifiestos y los ensayos tras commits Bronze, Silver y Gold y durante la promoción tienen resultados conservados. |
 
 ## Issues de GitHub propuestos

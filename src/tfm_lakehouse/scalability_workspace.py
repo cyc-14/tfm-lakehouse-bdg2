@@ -4,6 +4,8 @@ This is a cooperative local boundary, not isolation against a hostile process
 that replaces directories after validation. Never use it for real sources.
 """
 from dataclasses import dataclass
+from contextvars import ContextVar
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -25,6 +27,43 @@ _LAYOUT = ("raw", "lakehouse", "silver-publications", "iqr-publications",
            "contextual-publications", "weather-captures", "weather-publications",
            "spark-local", "spark-conf", "temp", "ivy", "evidence")
 _AUTHORIZED: dict[Path, "Campaign"] = {}
+_PROTECTED_VIEW = ContextVar('protected_campaign_view', default=None)
+PROTECTED_OUTPUTS = (
+    'lakehouse', 'silver-publications', 'contextual-captures', 'contextual-publications',
+    'contextual-capture-bindings', 'weather-captures', 'weather-publications', 'gold',
+    'spark-local', 'temp', 'evidence/workload',
+)
+
+
+def protected_view(root):
+    return _PROTECTED_VIEW.get() == root
+
+
+def verify_protected_view(root, pins):
+    """Verify ownership translation and exact mount permissions before releasing Spark."""
+    expected = {root, *(root / name for name in PROTECTED_OUTPUTS)}
+    if _campaign_mounts(root) != expected or set(pins) != {str(p) for p in expected}:
+        raise WorkspaceError('Protected campaign mount layout differs')
+    for path in expected:
+        info = path.stat()
+        readonly = bool(os.statvfs(path).f_flag & os.ST_RDONLY)
+        if ([info.st_dev, info.st_ino] != pins[str(path)] or readonly != (path == root)
+                or info.st_uid != os.geteuid()):
+            raise WorkspaceError(f'Protected campaign mount identity differs: {path}')
+    for name in ('raw', 'ivy', 'spark-conf', 'owner.json', 'evidence'):
+        if not os.statvfs(root / name).f_flag & os.ST_RDONLY:
+            raise WorkspaceError(f'Protected campaign input is writable: {name}')
+
+
+@contextmanager
+def worker_view(root, pins):
+    verify_protected_view(root, pins)
+    token = _PROTECTED_VIEW.set(root)
+    try:
+        yield
+    finally:
+        _AUTHORIZED.pop(root, None)
+        _PROTECTED_VIEW.reset(token)
 
 
 @dataclass(frozen=True)
@@ -99,18 +138,25 @@ def _check_disk_backed(path: Path) -> None:
         raise WorkspaceError("Campaign filesystem is not an approved disk filesystem")
 
 
-def _reject_submounts(root: Path) -> None:
-    """Reject nested mounts, including bind mounts, before traversing a campaign."""
+def _campaign_mounts(root: Path) -> set[Path]:
     try:
         lines = Path('/proc/self/mountinfo').read_text(encoding='utf-8').splitlines()
+        mounts = set()
         for line in lines:
             encoded = line.split()[4]
             decoded = re.sub(r'\\([0-7]{3})', lambda m: chr(int(m.group(1), 8)), encoded)
             mount = Path(decoded)
             if mount == root or mount.is_relative_to(root):
-                raise WorkspaceError("Campaign contains a nested filesystem mount")
+                mounts.add(mount)
+        return mounts
     except (OSError, UnicodeError, IndexError) as exc:
         raise WorkspaceError("Cannot verify campaign mounts") from exc
+
+
+def _reject_submounts(root: Path) -> None:
+    """Reject nested mounts, including bind mounts, before traversing a campaign."""
+    if _campaign_mounts(root):
+        raise WorkspaceError("Campaign contains a nested filesystem mount")
 
 
 def reserve_campaign(campaign_id: str, owner_id: str) -> Campaign:
@@ -151,10 +197,13 @@ def validate_campaign(campaign: Campaign) -> Path:
     root = _lexical_root(campaign.root)
     if root.name != campaign.campaign_id or _real_config_present():
         raise WorkspaceError("Campaign identity or environment differs")
-    _check_git_exclusion()
+    # The coordinator checked Git before starting the private mount namespace.
+    # The child has only the independently pinned campaign and runtime mounts.
+    if not protected_view(root):
+        _check_git_exclusion()
+        _reject_submounts(root)
+        _check_disk_backed(root)
     _check_components(root)
-    _check_disk_backed(root)
-    _reject_submounts(root)
     _check_tree(root)
     marker = root / "owner.json"
     fd = os.open(marker, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -174,7 +223,8 @@ def validate_campaign(campaign: Campaign) -> Path:
     for name in _LAYOUT:
         if not (root / name).is_dir():
             raise WorkspaceError("Campaign layout is incomplete")
-        _check_disk_backed(root / name)
+        if not protected_view(root):
+            _check_disk_backed(root / name)
     return root
 
 

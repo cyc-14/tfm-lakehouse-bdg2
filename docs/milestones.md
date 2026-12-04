@@ -53,7 +53,7 @@ anterior correspondía al 09/11/2026.
 | H06 | Validación técnica integrada con BDG2 real completada. Silver eléctrica, IQR, contexto y meteorología conciliados | Ratificación académica y pruebas sintéticas ampliadas de escalabilidad y resistencia |
 | H07 | Cuatro tablas Gold publicadas y conciliadas con BDG2 real. Energía, perfiles, sensibilidad IQR y parejas meteorológicas verificadas | Ratificación académica de la metodología |
 | H08 | Portafolio Seaborn generado y verificado a partir de Gold real, con datos de trazado, índice y pies de figura | Incorporación de figuras y ratificación académica |
-| H09 | A recuperada dos veces, candidato B conciliado y fallos controlados tras Bronze y Silver verificados en el perfil sintético meteorológico | Falta conciliar una segunda generación aceptada con A |
+| H09 | A recuperada dos veces, candidato B conciliado y fallos controlados tras Bronze y Silver verificados en el perfil sintético meteorológico. El nuevo intento de segunda generación se detuvo durante la supervisión | Revisión metodológica de la supervisión. Falta conciliar una segunda generación aceptada con A |
 | H10 | Planificado; sin benchmark validado | Protocolo y mediciones reproducibles |
 | H11 | Planificado; sin validación funcional y analítica global | Contraste y evaluación de tareas |
 | H12 | Planificado; sin cierre del TFM | Reproducibilidad y revisión académica final |

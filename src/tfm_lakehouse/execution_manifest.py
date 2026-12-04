@@ -127,9 +127,12 @@ def validate(record, execution_id, *, accepted):
     supervisor._identifier(execution_id)
     keys = ('manifest_schema', 'contract_version', 'execution_id', 'status', 'data_kind',
             'profile', 'dataset', 'history', 'environment', 'products')
-    require(_keys(record, (*keys, 'supervision') if accepted else keys)
+    version = record.get('contract_version') if isinstance(record, dict) else None
+    versioned = accepted and version == 2
+    completion = 'acceptance' if versioned else 'supervision'
+    require(_keys(record, (*keys, completion) if accepted else keys)
             and record['manifest_schema'] == 'tfm-execution-manifest'
-            and type(record['contract_version']) is int and record['contract_version'] == VERSION
+            and type(version) is int and (version == VERSION or versioned)
             and record['execution_id'] == execution_id and record['data_kind'] == 'synthetic'
             and record['profile'] == PROFILE and record['status'] == ('accepted' if accepted else 'verified'),
             'Incompatible execution manifest or execution identity')
@@ -181,7 +184,19 @@ def validate(record, execution_id, *, accepted):
         require(_keys(proof, ('check', 'evidence_sha256', 'inputs')) and proof['check'] == CHECKS[name]
                 and _hash(proof['evidence_sha256']) and proof['inputs'] == parents(products, CHECK_INPUTS.get(name, ())),
                 f'Reconciliation evidence differs for {name}')
-    if accepted:
+    if versioned:
+        proof = record['acceptance']
+        require(_keys(proof, ('integrity', 'operational_safety', 'metric_validity')),
+                'Missing protected execution acceptance evidence')
+        integrity, safety = proof['integrity'], proof['operational_safety']
+        require(_keys(integrity, ('status', 'candidate_sha256')) and integrity['status'] == 'verified'
+                and _hash(integrity['candidate_sha256'])
+                and _keys(safety, ('status', 'policy_version', 'proof_sha256'))
+                and safety['status'] == 'verified' and type(safety['policy_version']) is int
+                and safety['policy_version'] == 1 and _hash(safety['proof_sha256'])
+                and isinstance(proof['metric_validity'], dict),
+                'Invalid protected execution acceptance evidence')
+    elif accepted:
         proof = record['supervision']
         require(_keys(proof, ('verified_sha256', 'completed_sha256')) and all(map(_hash, proof.values())),
                 'Missing execution completion or supervision evidence')
