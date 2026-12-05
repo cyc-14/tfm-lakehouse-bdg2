@@ -45,9 +45,9 @@ la misma organización, con los fixtures comunes en `tests/fixtures/`.
 
 ## Entorno verificado
 
-Ubuntu 26.04.1 LTS en WSL2, Python 3.11.17, OpenJDK 17.0.20.1,
+Ubuntu 26.04.1 LTS en WSL2, Python 3.11.17, OpenJDK 17,
 PySpark 3.5.7, delta-spark 3.3.3 y uv 0.13.0.
-Las versiones originales de Spark y Delta se han mantenido.
+La evaluación técnica registró OpenJDK 17.0.21.1; el entorno anterior registró 17.0.20.1. Las versiones fijadas de Spark y Delta se han mantenido.
 
 Ejecutar estos comandos en **Ubuntu/WSL**, desde la raíz del repositorio.
 Si uv no está en PATH: `export PATH="$HOME/.local/bin:$PATH"`.
@@ -135,8 +135,7 @@ flujo habitual.
 La política `local-user-service-v1` queda identificada en el manifiesto
 v3. Las publicaciones v1 y v2 conservan sus propios verificadores y se
 seleccionan mediante su identidad y huella de confianza. El ciclo de vida del servicio de usuario se ha
-comprobado sin JVM. La campaña sintética integral con esta política sigue
-pendiente de validación. [Contrato histórico de ejecución protegida](docs/ejecucion-protegida.md).
+comprobado sin JVM. La ejecución integral sintética y su contraste están documentados en el expediente de validación. [Contrato histórico de ejecución protegida](docs/ejecucion-protegida.md).
 
 `bronze_min_partitions = 2`, en la sección `[spark]`, se aplica a las fuentes
 sintéticas con al menos dos filas. En este ejemplo solo los metadatos cumplen
@@ -209,10 +208,7 @@ La evidencia registra las huellas de los artefactos y la procedencia de Gold.
   --run "$ID_NUEVO_PORTAFOLIO"
 ```
 
-Las pruebas sin JVM cubren la configuración, las identidades y la selección
-de datos para las figuras. Quedan pendientes la campaña sintética integral
-con conciliación histórica, la ejecución real autorizada y la generación del
-portafolio desde su manifiesto aceptado.
+Las pruebas sin JVM cubren configuración e identidades. Una ejecución real aceptada y su portafolio se contrastaron posteriormente. La ratificación académica conjunta está pendiente. Véase [reproducibilidad y cierre](docs/hitos-12.md).
 
 ### Ingesta Bronze por separado
 
@@ -240,6 +236,7 @@ Fuentes: [repositorio oficial](https://github.com/buds-lab/building-data-genome-
 
 ## Documentación
 
+- [Reproducibilidad, evidencias y cierre académico](docs/hitos-12.md).
 - [Arquitectura, contratos, configuración y comandos](docs/hitos-1-2.md).
 - [Plan de hitos técnicos y *milestones* de GitHub](docs/milestones.md).
 - [Caracterización eléctrica y metadatos](docs/h03-2-characterization.md).
