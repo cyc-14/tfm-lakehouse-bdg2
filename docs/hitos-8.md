@@ -134,9 +134,9 @@ caso hotelero ficticio. La comparación requiere considerar cobertura,
 número de edificios, superficie y duración. El análisis meteorológico
 conserva etiquetas nominales y claves repetidas, y se limita a descripciones.
 La eficiencia, la causalidad, la sincronización física y las explicaciones
-por ocupación o uso exigirían evidencia adicional. Siguen pendientes las
-tres discrepancias de superficie, las etiquetas de zona horaria en trece
-edificios y la metodología para ajustes o correlaciones.
+por ocupación o uso exigirían evidencia adicional. Siguen pendientes la corrección de las tres superficies en la memoria,
+las etiquetas de zona horaria en trece edificios y la metodología para
+ajustes o correlaciones.
 
 H09 aborda integridad y recuperación entre capas. Para H11 queda
 disponible la tarea de obtener y contrastar el mes con mayor energía

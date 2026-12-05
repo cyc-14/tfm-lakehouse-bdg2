@@ -1,9 +1,48 @@
 # Hito 11 — Validación funcional y analítica
 
-**Estado:** planificado. **Responsabilidad:** Irantzu dirige la validación
+**Estado:** validación técnica completada; cierre académico pendiente. **Responsabilidad:** Irantzu dirige la validación
 analítica; Carlos revisa la trazabilidad y el funcionamiento del flujo.
 **Objetivos:** OE4, OE5, OE7. **Requisitos previos:** resultados aceptados
 de H08–H10.
+
+## Resultado y registro complementario
+
+El contraste independiente de la ejecución real aceptada abarcó 303.198
+filas y 13.766.476 campos de las cuatro tablas Gold, 4.794 filas de quince
+CSV de trazado y las entradas y afirmaciones del índice de once figuras.
+La revisión ejecutó tres tareas representativas en condiciones internas.
+El expediente privado `data/checks/analytical-validation/results-UbgDj2vj/`
+conserva 53 controles PASS, un FAIL documental y un NOT VERIFIED académico.
+Incluye el primer intento, sus dos defectos del procedimiento y el contraste
+corregido. Estos estados históricos se conservan.
+
+La tabla de selección de [H04](hitos-4.md) usa ahora las superficies del
+CSV BDG2 fijado. Las tres siguen dentro del intervalo inclusivo de
+3.500–6.000 m² y mantienen la cohorte aprobada. La memoria debe sustituir
+5.824,9 por 5.842,9 m² para Dorthy, 5.885,3 por 5.885,2 m² para Wallace
+y 4.188,8 por 4.188,6 m² para Danielle, y revisar las menciones y cálculos
+derivados de esas superficies.
+
+La figura anual usa `building_year.csv` para los valores y `buildings.csv`
+para ordenar los edificios por energía del estudio. El índice aceptado cita
+solo el primero. Ambos CSV se contrastaron. Esta nota complementa la
+trazabilidad del portafolio aceptado. En publicaciones futuras, la corrección
+mínima del catálogo consiste en añadir `buildings` a la lista de datasets
+de `energia_anual_edificios`.
+
+El cierre académico requiere la ratificación explícita de ambos autores de:
+
+- La metodología analítica aplicada y la semántica temporal nominal.
+- El tratamiento de atípicos IQR y la interpretación de cobertura e intensidad.
+- Las asociaciones meteorológicas, sus criterios de elegibilidad y límites.
+- Las tres tareas representativas de revisión interna y sus condiciones.
+- El alcance experimental, la suspensión documentada y las limitaciones.
+- Las tres superficies corregidas y sus correcciones en la memoria.
+- La nota de trazabilidad de la figura anual.
+
+La corrección documental en el repositorio y esta nota resuelven los dos
+aspectos locales identificados. La memoria y la ratificación conjunta siguen
+pendientes. La evaluación interna no acredita satisfacción de usuarios.
 
 ## Finalidad
 

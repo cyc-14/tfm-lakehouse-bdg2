@@ -75,8 +75,8 @@ sensibilidad IQR. El 95 % es una referencia provisional. Dos edificios
 pueden alcanzar ese umbral con distintas horas observadas. Los totales por
 emplazamiento y cohorte abarcan solo los edificios seleccionados, con
 recuentos de edificios seleccionados, contribuyentes y completos. La
-intensidad se publica por edificio. Las tres discrepancias con el libro de
-trabajo siguen pendientes de conciliación. [Selección y superficies](hitos-4.md)
+intensidad se publica por edificio. Las superficies de la tabla de selección se han corregido con BDG2.
+Las tres diferencias con la memoria siguen pendientes de corrección académica. [Selección y superficies](hitos-4.md)
 
 ## Productos
 

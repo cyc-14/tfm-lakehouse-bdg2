@@ -99,10 +99,10 @@ horarias son:
 
 | ID | Edificio BDG2 | Superficie (m²) | Emplazamiento | Zona horaria |
 | --- | --- | ---: | --- | --- |
-| `ID_020` | `Robin_lodging_Dorthy` | 5.824,9 | Robin | `Europe/London` |
+| `ID_020` | `Robin_lodging_Dorthy` | 5.842,9 | Robin | `Europe/London` |
 | `ID_024` | `Robin_lodging_Pricilla` | 4.607,0 | Robin | `Europe/London` |
 | `ID_026` | `Robin_lodging_Armand` | 5.246,0 | Robin | `Europe/London` |
-| `ID_030` | `Fox_lodging_Wallace` | 5.885,3 | Fox | `US/Mountain` |
+| `ID_030` | `Fox_lodging_Wallace` | 5.885,2 | Fox | `US/Mountain` |
 | `ID_032` | `Fox_lodging_Winifred` | 5.582,2 | Fox | `US/Mountain` |
 | `ID_035` | `Fox_lodging_Warren` | 4.562,3 | Fox | `US/Mountain` |
 | `ID_041` | `Peacock_lodging_Chloe` | 4.120,4 | Peacock | `US/Eastern` |
@@ -114,7 +114,7 @@ horarias son:
 | `ID_056` | `Bull_lodging_Carie` | 3.683,5 | Bull | `US/Central` |
 | `ID_065` | `Bull_lodging_Jeremiah` | 5.326,5 | Bull | `US/Central` |
 | `ID_067` | `Bull_lodging_Anibal` | 4.160,6 | Bull | `US/Central` |
-| `ID_068` | `Bull_lodging_Danielle` | 4.188,8 | Bull | `US/Central` |
+| `ID_068` | `Bull_lodging_Danielle` | 4.188,6 | Bull | `US/Central` |
 
 Los 16 nombres y su orden coinciden con las cabeceras B–Q del Excel revisado.
 La coincidencia documental confirma que la selección enumerada allí es la de la

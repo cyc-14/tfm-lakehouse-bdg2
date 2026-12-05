@@ -1,8 +1,14 @@
 # Hito 10 — Evaluación técnica controlada
 
-**Estado:** planificado; este documento no implica resultados medidos.
+**Estado:** evaluación técnica ejecutada; interpretación temporal condicionada.
 **Responsabilidad:** Carlos. **Objetivo:** OE6.
 **Requisito previo:** flujo y procedimiento reproducibles aceptados en H09.
+
+La evaluación registró doce campañas válidas, tres integrales y nueve
+calibraciones. La tercera integral coincidió con una suspensión de Windows.
+El suplemento privado `data/checks/technical-evaluation/clock-supplement-20261205/informe.md`
+documenta los eventos facilitados por el operador y condiciona las
+comparaciones temporales. La búsqueda disponible no descarta otras suspensiones.
 
 ## Finalidad
 
