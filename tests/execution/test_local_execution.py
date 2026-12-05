@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import subprocess
+import sys
 from uuid import UUID
 
 import pytest
@@ -12,6 +13,16 @@ from tfm_lakehouse import resource_supervisor as supervisor, scalability_workspa
 from tfm_lakehouse.config import ConfigurationError, load_execution_config
 
 from test_execution import _manifest
+
+
+def test_worker_startup_checks_isolated_interpreter_without_spark(monkeypatch, tmp_path):
+    monkeypatch.setattr(local.os, 'geteuid', lambda: 1000)
+    monkeypatch.setattr(sys, 'flags', type('Flags', (), {'isolated': 1, 'no_site': 1})())
+    monkeypatch.delenv('TFM_REAL_CONFIG', raising=False)
+    monkeypatch.setenv('INVOCATION_ID', 'a' * 32)
+    request = {'root': str(tmp_path), 'policy': manifest.LOCAL_POLICY}
+    with pytest.raises(manifest.ExecutionError, match='Workload was not started in the user service'):
+        local.worker_campaign(request, '/not-the-current-cgroup')
 
 
 def test_common_execution_config(monkeypatch, tmp_path):

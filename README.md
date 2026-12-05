@@ -138,9 +138,11 @@ seleccionan mediante su identidad y huella de confianza. El ciclo de vida del se
 comprobado sin JVM. La campaña sintética integral con esta política sigue
 pendiente de validación. [Contrato histórico de ejecución protegida](docs/ejecucion-protegida.md).
 
-Para verificar la lectura multifichero con las mismas fuentes del ejemplo,
-añade `bronze_min_partitions = 2` a la sección `[spark]` antes de la campaña
-autorizada. Se aplica a las fuentes sintéticas con al menos dos filas. El
+`bronze_min_partitions = 2`, en la sección `[spark]`, se aplica a las fuentes
+sintéticas con al menos dos filas. En este ejemplo solo los metadatos cumplen
+esa condición. Electricidad y meteorología tienen una sola fila cada una.
+Para acreditar una lectura multifichero hay que contrastar los Parquet que
+leyó Spark con el inventario activo de la versión Delta seleccionada. El
 catálogo conserva diez productos, sin IQR ni los dos Gold energéticos.
 
 ## Pruebas sintéticas por etapa
