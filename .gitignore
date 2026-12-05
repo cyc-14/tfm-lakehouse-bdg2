@@ -5,6 +5,9 @@
 .env
 .env.*
 
+# Local configuration for real BDG2 data
+/config/bdg2.toml
+
 # Python
 __pycache__/
 *.py[cod]
