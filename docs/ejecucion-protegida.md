@@ -1,5 +1,10 @@
 # Ejecución sintética con contención protegida
 
+Este documento describe la política histórica del manifiesto v2 y el
+lanzador que conservan sus consumidores. El flujo estándar nuevo usa un
+[servicio local de usuario](../README.md#ejecución-integral-sintética)
+con una política operativa propia.
+
 La publicación integral admite un manifiesto de ejecución en versión 2 para
 el perfil sintético meteorológico. Exige que la aplicación termine con código
 cero, verifique los diez productos y concilie sus dependencias exactas.
@@ -8,7 +13,7 @@ recogida. El coordinador vincula por SHA-256 el candidato, la autorización
 de lanzamiento, la identidad de la unidad y las observaciones operativas
 antes de promover el conjunto una sola vez.
 
-El punto de entrada para una campaña nueva es
+El punto de entrada de este perfil protegido es
 `launch_execution(campaign, workload_user="cuenta_dedicada")`. La cuenta
 debe existir, carecer de acceso de inicio de sesión y tener un único grupo
 primario. Debe estar reservada para la carga y mantenerse fuera de otros

@@ -79,6 +79,30 @@ def _load_spark():
     return pyspark.SparkContext, gateway, spark_session, spark_home / 'bin' / 'spark-submit'
 
 
+@contextmanager
+def execution_session(campaign, profile, name):
+    """Run the integral computation with exactly one owned, offline gateway."""
+    _, gateway, spark_session, command = _load_spark()
+    event_log = Path(profile['event_log'])
+    event_log.mkdir(mode=0o700)
+    owned = []
+    failure = None
+    try:
+        with _owned_gateway(gateway, owned, command):
+            with spark_session(name, master=profile['master'], campaign=campaign,
+                               event_log=event_log) as spark:
+                yield spark
+    except BaseException as exc:
+        failure = exc
+    finally:
+        if owned:
+            failure = _close_gateway(owned[0], failure)
+    if failure is not None:
+        raise failure
+    if len(owned) != 1 or owned[0].returncode != 0:
+        raise launcher.SupervisorError('Spark gateway did not close successfully')
+
+
 class _SparkTerminated(BaseException):
     """Allow the dedicated driver to unwind its owned Spark and gateway state."""
 

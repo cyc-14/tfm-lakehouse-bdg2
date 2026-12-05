@@ -14,18 +14,22 @@ from tfm_lakehouse.spark import spark_session
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="TFM Lakehouse local, hitos 1 y 2")
+    parser = argparse.ArgumentParser(description="TFM Lakehouse local")
     commands = parser.add_subparsers(dest="command", required=True)
     check = commands.add_parser("check-environment")
     check.add_argument("--report", type=Path)
     check.add_argument("--ivy-dir", type=Path)
-    for name in ("ingest-bronze", "inspect-bronze"):
+    for name in ("run", "ingest-bronze", "inspect-bronze"):
         command = commands.add_parser(name)
         command.add_argument("--config", type=Path, required=True)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     args = parser.parse_args(argv)
     try:
-        if args.command == "check-environment":
+        if args.command == "run":
+            from tfm_lakehouse.local_execution import run
+
+            report = run(args.config)
+        elif args.command == "check-environment":
             project_root = Path.cwd()
             target = (validate_environment_report_target(args.report, project_root=project_root)
                       if args.report else None)

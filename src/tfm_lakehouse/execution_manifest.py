@@ -19,6 +19,8 @@ from tfm_lakehouse.silver.weather_integrity import weather_tree_fingerprint
 PROFILE = 'synthetic-weather-chain-v1'
 DATASET = 'invented-weather-chain'
 VERSION = 1
+LOCAL_VERSION = 3
+LOCAL_POLICY = 'local-user-service-v1'
 SOURCES = ('electricity', 'metadata', 'weather')
 VERIFIED = 'verified-execution.json'
 PROOF = 'execution-proof.json'
@@ -128,7 +130,7 @@ def validate(record, execution_id, *, accepted):
     keys = ('manifest_schema', 'contract_version', 'execution_id', 'status', 'data_kind',
             'profile', 'dataset', 'history', 'environment', 'products')
     version = record.get('contract_version') if isinstance(record, dict) else None
-    versioned = accepted and version == 2
+    versioned = accepted and version in (2, LOCAL_VERSION)
     completion = 'acceptance' if versioned else 'supervision'
     require(_keys(record, (*keys, completion) if accepted else keys)
             and record['manifest_schema'] == 'tfm-execution-manifest'
@@ -189,11 +191,12 @@ def validate(record, execution_id, *, accepted):
         require(_keys(proof, ('integrity', 'operational_safety', 'metric_validity')),
                 'Missing protected execution acceptance evidence')
         integrity, safety = proof['integrity'], proof['operational_safety']
+        policy_key, policy_value = ('policy_version', 1) if version == 2 else ('policy', LOCAL_POLICY)
         require(_keys(integrity, ('status', 'candidate_sha256')) and integrity['status'] == 'verified'
                 and _hash(integrity['candidate_sha256'])
-                and _keys(safety, ('status', 'policy_version', 'proof_sha256'))
-                and safety['status'] == 'verified' and type(safety['policy_version']) is int
-                and safety['policy_version'] == 1 and _hash(safety['proof_sha256'])
+                and _keys(safety, ('status', policy_key, 'proof_sha256'))
+                and safety['status'] == 'verified' and type(safety[policy_key]) is type(policy_value)
+                and safety[policy_key] == policy_value and _hash(safety['proof_sha256'])
                 and isinstance(proof['metric_validity'], dict),
                 'Invalid protected execution acceptance evidence')
     elif accepted:

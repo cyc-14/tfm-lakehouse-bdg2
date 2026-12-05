@@ -144,6 +144,18 @@ def load_config(path: Path) -> BronzeConfig:
         raise ConfigurationError(f"Configuración inválida {path}: {exc}") from exc
 
 
+def load_execution_config(path: Path) -> dict:
+    """Load the common execution profile without opening sources or reserving output."""
+    try:
+        with path.expanduser().open('rb') as handle:
+            data = tomllib.load(handle)
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise ConfigurationError(f'Invalid execution configuration {path}: {exc}') from exc
+    if data.get('profile') not in ('synthetic', 'real'):
+        raise ConfigurationError('Execution profile must be synthetic or real')
+    return data
+
+
 def config_from_mapping(data: dict, path: Path) -> BronzeConfig:
     """Validate parsed config with paths relative to its original location."""
     try:

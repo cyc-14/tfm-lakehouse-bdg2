@@ -40,11 +40,11 @@ def _publish(spark, folder, frame, intent):
                     'physical_tree_sha256': weather_tree_fingerprint(target)}
 
 
-def _publish_weather(spark, campaign, source, dependencies):
+def _publish_weather(spark, campaign, source, dependencies, *, prepared_destination=False):
     """Re-read observations from Delta for coverage, and reconcile both before sealing."""
     destination = workspace.validate_authorized_campaign(campaign) / 'gold'
     execution_id = campaign.campaign_id
-    if workspace.protected_view(campaign.root):
+    if prepared_destination or workspace.protected_view(campaign.root):
         iqr._require(destination.is_dir() and not any(destination.iterdir()),
                      'Reserved Gold mount contains existing products')
     else:

@@ -312,6 +312,13 @@ def protect_writes(campaign, grant, binding):
     mount = _mount(campaign)
     _require(binding['reservations'] == destination_identities(grant, mount),
              'Electrical Silver destinations moved before startup')
+    directories = [Path(grant[key]) for key in ('temporary', 'spark_local', 'supervisor_evidence')]
+    directories.extend(_destinations(grant).values())
+    restrict_writes(directories, mount)
+
+
+def restrict_writes(directories, mount):
+    """Allow writes only to the listed directories on the verified mount."""
     # Landlock ABI 3 mediates truncation as well as writes, creation and rename.
     _require(platform.machine() in ('x86_64', 'aarch64'), 'No verified Linux write isolation on this architecture')
     libc = ctypes.CDLL(None, use_errno=True)
@@ -340,8 +347,6 @@ def protect_writes(campaign, grant, binding):
                 raise OSError(ctypes.get_errno(), 'Could not permit the process null device')
         finally:
             os.close(null)
-        directories = [Path(grant[key]) for key in ('temporary', 'spark_local', 'supervisor_evidence')]
-        directories.extend(_destinations(grant).values())
         for path in directories:
             with checked_directory(path, mount) as directory:
                 rule = PathRule(allowed, directory)

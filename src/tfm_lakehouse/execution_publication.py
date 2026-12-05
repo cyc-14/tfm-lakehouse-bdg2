@@ -20,14 +20,15 @@ from tfm_lakehouse.silver import weather_capture, weather_publication
 _RUN = 'h09-execution'
 
 
-def plan(campaign, run_id):
+def plan(campaign, run_id, *, prepared_gold=False):
     """Build the same compact binding in the launcher and the authorized child."""
     manifest.require(run_id == _RUN, 'Invalid H09 supervisor run identifier')
     root = campaign.root
     config = manifest.config_for(root)
     workspace.validate_synthetic_config(root, config)
     gold_path = root / 'gold'
-    fresh_gold = (gold_path.is_dir() and not any(gold_path.iterdir()) if workspace.protected_view(root)
+    fresh_gold = (gold_path.is_dir() and not any(gold_path.iterdir())
+                  if prepared_gold or workspace.protected_view(root)
                   else not os.path.lexists(gold_path))
     manifest.require(not os.path.lexists(config.namespace) and fresh_gold,
                      'Execution destination is already used')
@@ -62,11 +63,11 @@ def execute(spark, campaign, evidence_fd, configuration):
         'execution_id': campaign.campaign_id, 'verified_sha256': supervisor._digest(record)})
 
 
-def _build_candidate(spark, campaign, configuration):
+def _build_candidate(spark, campaign, configuration, *, prepared_gold=False):
     """Produce the same data products after the caller verifies its launch grant."""
     root, execution_id = campaign.root, campaign.campaign_id
     plan_binding = configuration['execution']
-    manifest.require(plan(campaign, configuration['run_id']) == plan_binding,
+    manifest.require(plan(campaign, configuration['run_id'], prepared_gold=prepared_gold) == plan_binding,
                      'Execution source or destination differs from the authorized plan')
     config = manifest.config_for(root)
     spark.conf.set('spark.sql.session.timeZone', 'UTC')
@@ -85,7 +86,8 @@ def _build_candidate(spark, campaign, configuration):
     historical_sha = bronze.identity_sha256(historical)
     with history.open_historical_synthetic_publication(spark, config, root, historical, historical_sha) as (_, weather):
         products = manifest.products_from_records(root, execution_id, historical, include_gold=False)
-        gold._publish_weather(spark, campaign, weather, manifest.parents(products, ('weather',)))
+        gold._publish_weather(spark, campaign, weather, manifest.parents(products, ('weather',)),
+                              prepared_destination=prepared_gold)
 
     record = {
         'manifest_schema': 'tfm-execution-manifest', 'contract_version': manifest.VERSION,
@@ -230,6 +232,10 @@ def launch_execution(campaign: workspace.Campaign, *, workload_user: str | None 
 
 
 def _reconstruct(root, execution_id, version):
+    if version == manifest.LOCAL_VERSION:
+        from tfm_lakehouse import local_execution
+
+        return local_execution.accepted_record(root, execution_id, root / 'evidence' / _RUN)
     if version == 2:
         from tfm_lakehouse import protected_execution_proof as protected
 

@@ -95,19 +95,61 @@ Cada ejecución satisfactoria publica las versiones Delta exactas de sus tablas.
 la ejecución compatible anterior e indica esta circunstancia. Las escrituras
 Delta siguen siendo transaccionales por tabla, no por el conjunto.
 
-## Uso del prototipo con datos sintéticos
+## Ejecución integral sintética
+
+Desde la raíz del proyecto, con el entorno `.venv` y Java 17 disponible en
+`/usr/bin` o `/bin`:
+
+```bash
+env -u TFM_REAL_CONFIG .venv/bin/tfm-lakehouse run --config config/synthetic.toml
+```
+
+La configuración indica las fuentes inventadas, sus SHA-256, el contrato
+analítico, la raíz de salida, el directorio temporal de cada ejecución, los
+JAR locales de Spark/Delta y la política de recursos. Las rutas relativas se
+resuelven desde el TOML. `spark.jars` indica un directorio con los tres JAR
+ya disponibles y verificados por huella. Este comando arranca Spark sin
+descargar artefactos. Cada ejecución reserva un directorio nuevo. Si se
+publica el conjunto completo de diez productos, devuelve su identificador,
+la ruta del manifiesto y su SHA-256.
+
+El flujo integral requiere un gestor `systemd --user` accesible, cgroup v2
+con controladores de memoria y tareas, `memory.peak` y eventos de memoria
+jerárquicos, Landlock ABI 3 o posterior y el sistema de archivos local de
+la reserva. Se ejecuta con el usuario del repositorio, sin `sudo`, cuenta
+dedicada ni montajes adicionales. Se confía en el operador, el código y el
+gestor de usuario. La interferencia deliberada del titular del mismo UID
+queda fuera del perímetro. Landlock restringe las escrituras de la carga y
+sus descendientes a los destinos y temporales de la ejecución.
+
+El límite provisional de calibración sintética es **5 GiB** con intercambio
+desactivado, aviso efectivo al **70 %**, parada al **80 %** y margen de
+admisión de **1 GiB**. Se aplican **20 GiB** de campaña, **2 GiB** de uso
+temporal, mínimos libres de **25 GiB** y **3 GiB** y plazos de **1.800 s** por
+operación y **28.800 s** por campaña. La comprobación de almacenamiento
+incluye `/tmp` y el directorio de trabajo temporal de la carga. Una
+intervención de memoria, un fallo de aplicación o la falta de contadores y
+evidencia de vaciado impiden la aceptación. El RSS detallado queda fuera del
+flujo habitual.
+
+La política `local-user-service-v1` queda identificada en el manifiesto
+v3. Las publicaciones v1 y v2 conservan sus propios verificadores y se
+seleccionan mediante su identidad y huella de confianza. El perfil integral
+real queda pendiente. El ciclo de vida del servicio de usuario se ha
+comprobado sin JVM. La campaña sintética integral con esta política sigue
+pendiente de validación. [Contrato histórico de ejecución protegida](docs/ejecucion-protegida.md).
+
+## Pruebas sintéticas por etapa
 
 1. Prepara el [entorno local](#entorno-verificado) y comprueba Java, Spark y
    Delta con `check-environment`; elige un nombre de informe nuevo.
 2. Ejecuta los comandos de ingesta e inspección anteriores con
    `config/bronze.synthetic.toml`. El informe identifica el `run_id` Bronze y
    las versiones Delta publicadas.
-3. La CLI ofrece `check-environment`, `ingest-bronze` e `inspect-bronze`.
-   El orquestador sintético es el punto de entrada oficial Silver → IQR; las
-   publicaciones también admiten llamadas separadas. La [guía de publicación Silver](docs/hitos-5.md#uso-de-la-api-de-publicación)
-   muestra las llamadas y sus requisitos. El fixture público tiene dos columnas
-   eléctricas y no cumple el requisito Silver de 16 edificios; por eso no se
-   presenta como un ejemplo ejecutable de Silver/IQR.
+3. La [guía de publicación Silver](docs/hitos-5.md#uso-de-la-api-de-publicación)
+   muestra el orquestador Silver → IQR y las llamadas por separado. El fixture
+   de la demostración Bronze tiene dos columnas eléctricas. El perfil integral
+   usa un fixture distinto con las 16 columnas requeridas.
 4. Al leer una pareja compatible, `pending` significa que aún no hay IQR;
    `not_accepted` indica que se publicó, pero algún edificio no superó la
    aceptación por población o cobertura. No equivale a un fallo de publicación.

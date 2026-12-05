@@ -58,25 +58,9 @@ def main(request_path):
             if grant != supervisor._digest(ready).encode() + b'\n':
                 raise supervisor.SupervisorError('Missing protected workload release')
             os.environ.update(SPARK_LOCAL_IP='127.0.0.1', PYTHONDONTWRITEBYTECODE='1')
-            _, gateway, spark_session, command = resource_spark._load_spark()
-            event_log = Path(config['spark']['event_log'])
-            event_log.mkdir(mode=0o700)
-            owned = []
-            failure = None
-            try:
-                with resource_spark._owned_gateway(gateway, owned, command):
-                    with spark_session('tfm-protected-synthetic-execution', master=config['spark']['master'],
-                                       campaign=campaign, event_log=event_log) as spark:
-                        candidate = execution._build_candidate(spark, campaign, config)
-            except BaseException as exc:
-                failure = exc
-            finally:
-                if owned:
-                    failure = resource_spark._close_gateway(owned[0], failure)
-            if failure is not None:
-                raise failure
-            if len(owned) != 1 or owned[0].returncode != 0:
-                raise supervisor.SupervisorError('Protected Spark gateway did not close successfully')
+            with resource_spark.execution_session(campaign, config['spark'],
+                                                  'tfm-protected-synthetic-execution') as spark:
+                candidate = execution._build_candidate(spark, campaign, config)
             supervisor._write_record(fd, 'candidate.json', candidate)
             supervisor._write_record(fd, 'application.json', {
                 'contract_version': 1, 'execution_id': campaign.campaign_id,
