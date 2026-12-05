@@ -18,7 +18,16 @@ def main():
     revision = commands.add_parser("render")
     revision.add_argument("--run", required=True)
     revision.add_argument("--revision", required=True)
+    accepted = commands.add_parser("from-execution")
+    accepted.add_argument("--execution-id", required=True)
+    accepted.add_argument("--manifest-sha256", required=True)
+    accepted.add_argument("--run", required=True)
     args = parser.parse_args()
+    if args.command == "from-execution":
+        from tfm_lakehouse.visualization.workload import render_execution
+
+        print(render_execution(args.execution_id, args.manifest_sha256, args.run))
+        return 0
     if args.command == "render":
         from tfm_lakehouse.visualization.revision import regenerate
 

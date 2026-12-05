@@ -134,10 +134,14 @@ flujo habitual.
 
 La política `local-user-service-v1` queda identificada en el manifiesto
 v3. Las publicaciones v1 y v2 conservan sus propios verificadores y se
-seleccionan mediante su identidad y huella de confianza. El perfil integral
-real queda pendiente. El ciclo de vida del servicio de usuario se ha
+seleccionan mediante su identidad y huella de confianza. El ciclo de vida del servicio de usuario se ha
 comprobado sin JVM. La campaña sintética integral con esta política sigue
 pendiente de validación. [Contrato histórico de ejecución protegida](docs/ejecucion-protegida.md).
+
+Para verificar la lectura multifichero con las mismas fuentes del ejemplo,
+añade `bronze_min_partitions = 2` a la sección `[spark]` antes de la campaña
+autorizada. Se aplica a las fuentes sintéticas con al menos dos filas. El
+catálogo conserva diez productos, sin IQR ni los dos Gold energéticos.
 
 ## Pruebas sintéticas por etapa
 
@@ -157,6 +161,58 @@ pendiente de validación. [Contrato histórico de ejecución protegida](docs/eje
    señales por edificio en la guía de publicación Silver. Ninguna anotación cambia las mediciones.
 
 ## Incorporar BDG2
+
+El mismo comando admite el perfil integral de los dieciséis edificios.
+Prepara `config/bdg2.toml`, excluido de Git, a partir de la
+[plantilla real](config/bdg2.example.toml). Mantén las ubicaciones previstas de
+los tres CSV y del inventario bajo la raíz de la variante original. Sustituye
+los valores vacíos o a cero por los SHA-256, tamaños y límite revisados.
+El ejecutor contrasta el inventario con los originales por bloques
+y mantiene las entradas fuera de la raíz de salida. Cada intento usa una
+reserva nueva. La política real exige un límite de memoria aprobado para
+esa ejecución. El límite de 5 GiB corresponde a calibración sintética.
+
+Con la autorización expresa de ambos autores, usa el SHA-256 del TOML
+revisado, que vincula fuentes, destinos, contrato y política de recursos:
+
+```bash
+TFM_REAL_CONFIG="$PWD/config/bdg2.toml" \
+TFM_REAL_EXECUTION_SHA256="$SHA256_APROBADO" \
+.venv/bin/tfm-lakehouse run --config config/bdg2.toml
+```
+
+| Capa | Productos del perfil real |
+| --- | --- |
+| Bronze | `bronze_electricity`, `bronze_metadata`, `bronze_weather` |
+| Silver | `electrical`, `iqr`, `contextual_capture`, `contextual`, `weather_capture`, `weather` |
+| Gold | `energy_periods`, `energy_profiles`, `weather_observations`, `weather_coverage` |
+
+Silver abre todos los Parquet activos de la versión Bronze fijada y comprueba
+su identidad antes y después del consumo. El perfil fija los bytes de
+`Europe/London` y reproduce los estados históricos sin recurso de
+`US/Central`, `US/Eastern` y `US/Mountain`, aunque el entorno actual los pueda
+resolver. Conserva las etiquetas y el calendario nominal. El manifiesto v3
+registra el catálogo, las versiones, las dependencias y la evidencia de zona.
+
+Autoriza la visualización por separado. El comando toma los cuatro Gold de
+una ejecución real aceptada mediante su ID y SHA-256 de confianza y usa una
+reserva nueva. Extrae los CSV con la misma política de servicio de usuario y
+el límite de memoria aprobado para esa ejecución. Tras cerrar Spark, contrasta
+los resultados con la referencia analítica retenida y genera el portafolio.
+La evidencia registra las huellas de los artefactos y la procedencia de Gold.
+
+```bash
+.venv/bin/python -m tfm_lakehouse.visualization from-execution \
+  --execution-id "$ID_ACEPTADO" --manifest-sha256 "$SHA256_MANIFIESTO" \
+  --run "$ID_NUEVO_PORTAFOLIO"
+```
+
+Las pruebas sin JVM cubren la configuración, las identidades y la selección
+de datos para las figuras. Quedan pendientes la campaña sintética integral
+con conciliación histórica, la ejecución real autorizada y la generación del
+portafolio desde su manifiesto aceptado.
+
+### Ingesta Bronze por separado
 
 Los datos originales no se incluyen ni se descargan automáticamente. Consultar la
 [guía técnica](docs/hitos-1-2.md) y adaptar

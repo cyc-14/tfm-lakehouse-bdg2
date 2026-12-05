@@ -1,0 +1,47 @@
+profile = "real"
+
+[analysis]
+contract = "bdg2-sixteen-buildings-v1"
+timezone_profile = "bdg2-historical-zone-resources-v1"
+london = "/usr/share/zoneinfo/Europe/London"
+
+[execution]
+root = "../data/lakehouse/real/executions"
+temporary = "temp"
+
+[resources]
+policy = "local-real-user-service-v1"
+# Supply the explicitly approved memory limit for this real execution.
+memory_max_bytes = 0
+
+[spark]
+master = "local[2]"
+jars = "~/.ivy2/jars"
+
+[spark.sha256]
+"io.delta_delta-spark_2.12-3.3.3.jar" = "4912bf902a1c453aba3bd838ff212dedd357155212f9bb37a6b47d97f2827ebc"
+"io.delta_delta-storage-3.3.3.jar" = "45ad193053fd30cebe6d9ab1889873cde39b223a0f210e00ebee8b6642476901"
+"org.antlr_antlr4-runtime-4.9.3.jar" = "131a6594969bc4f321d652ea2a33bc0e378ca312685ef87791b2c60b29d01ea5"
+
+[sources]
+root = "../data/raw/bdg2"
+
+[sources.inventory]
+path = "../data/raw/bdg2/source_manifest.json"
+bytes = 0
+sha256 = ""
+
+[sources.electricity]
+path = "../data/raw/bdg2/data/meters/raw/electricity.csv"
+bytes = 0
+sha256 = ""
+
+[sources.metadata]
+path = "../data/raw/bdg2/data/metadata/metadata.csv"
+bytes = 0
+sha256 = ""
+
+[sources.weather]
+path = "../data/raw/bdg2/data/weather/weather.csv"
+bytes = 0
+sha256 = ""

@@ -1,4 +1,4 @@
-"""Explicit synthetic Bronze identity over one retained Delta snapshot."""
+"""Explicit Bronze identity over one retained Delta snapshot."""
 
 from contextlib import contextmanager
 import hashlib
@@ -206,8 +206,13 @@ def _frames(spark, snapshot, report):
         try:
             # Read only files selected by replay; cache or newer Delta checkpoints
             # cannot change the active set. This profile permits no row masks.
-            frame = (spark.read.option("__globPaths__", "false").option("ignoreMissingFiles", "false")
-                     .option("ignoreCorruptFiles", "false").option("mergeSchema", "true").parquet(*paths))
+            reader = (spark.read.option("__globPaths__", "false").option("ignoreMissingFiles", "false")
+                      .option("ignoreCorruptFiles", "false").option("mergeSchema", "true"))
+            if report["data_kind"] == "real":
+                # Hadoop's checksum sidecars are outside the pinned active set.
+                reader = reader.options(**{'fs.file.impl': 'org.apache.hadoop.fs.RawLocalFileSystem',
+                                           'fs.file.impl.disable.cache': 'true'})
+            frame = reader.parquet(*paths)
             _require(sorted(_local_file(uri) for uri in frame.inputFiles()) == sorted(paths),
                      f"Historical Spark active file list differs for {name}")
             schema = StructType.fromJson(item["output_schema"])
@@ -250,6 +255,13 @@ def capture_bronze_identity(spark, config, publication_id: str, manifest_sha256:
 def open_historical_bronze(spark, config, expected: dict):
     """Use a trusted identity; consume the lazy Spark frames inside this block."""
     _synthetic(config)
+    with open_pinned_bronze(spark, config, expected) as frames:
+        yield frames
+
+
+@contextmanager
+def open_pinned_bronze(spark, config, expected: dict):
+    """Consume an identity inside an already authorized execution or reader."""
     _require(isinstance(expected, dict) and type(expected.get("identity_version")) is int
              and expected["identity_version"] == _VERSION and isinstance(expected.get("tables"), dict),
              "Unsupported historical Bronze identity")

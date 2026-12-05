@@ -135,12 +135,15 @@ def _finish_report(report: dict, failures: _Failures, completed: bool) -> None:
         }
 
 
-def run_bronze(spark: SparkSession, config: BronzeConfig, *, phase_seconds: dict | None = None) -> dict:
+def run_bronze(spark: SparkSession, config: BronzeConfig, *, phase_seconds: dict | None = None,
+               minimum_write_partitions: int = 1) -> dict:
     config.validate()
+    if type(minimum_write_partitions) is not int or minimum_write_partitions not in (1, 2):
+        raise ValueError('Invalid Bronze write partition minimum')
     reports = config.namespace / "_runs"
     reports.mkdir(parents=True, exist_ok=True)
     with _namespace_lock(config.namespace):
-        return _run_locked(spark, config, reports, phase_seconds)
+        return _run_locked(spark, config, reports, phase_seconds, minimum_write_partitions)
 
 
 def _write_partition_count(info: SourceInfo) -> int:
@@ -151,7 +154,8 @@ def _write_partition_count(info: SourceInfo) -> int:
     return min(info.rows, max(1, by_bytes, by_fields))
 
 
-def _run_locked(spark: SparkSession, config: BronzeConfig, reports: Path, phase_seconds=None) -> dict:
+def _run_locked(spark: SparkSession, config: BronzeConfig, reports: Path, phase_seconds=None,
+                minimum_write_partitions=1) -> dict:
     run_id = uuid4().hex
     report_path = reports / f"{run_id}.json"
     report = {
@@ -219,7 +223,7 @@ def _run_locked(spark: SparkSession, config: BronzeConfig, reports: Path, phase_
             target = item["table_path"]
             # Replace the snapshot rather than appending; retain duplicates from the source.
             phase_start = time.monotonic_ns()
-            partitions = _write_partition_count(info)
+            partitions = max(_write_partition_count(info), min(info.rows, minimum_write_partitions))
             if partitions > 1:
                 # Explicit round-robin shuffle of complete rows, without Delta partition columns.
                 enriched = enriched.repartition(partitions)

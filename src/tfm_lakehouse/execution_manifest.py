@@ -11,6 +11,7 @@ from tfm_lakehouse.config import BronzeConfig
 from tfm_lakehouse.gold import analytics, synthetic as gold
 from tfm_lakehouse.ingestion import historical_snapshot as bronze
 from tfm_lakehouse.silver import contextual_identity, historical_publication as history
+from tfm_lakehouse.silver import real_silver_workload
 from tfm_lakehouse.silver import silver_iqr_publication as iqr
 from tfm_lakehouse.silver import silver_synthetic_publication as silver
 from tfm_lakehouse.silver import weather_capture, weather_identity, weather_publication
@@ -21,6 +22,9 @@ DATASET = 'invented-weather-chain'
 VERSION = 1
 LOCAL_VERSION = 3
 LOCAL_POLICY = 'local-user-service-v1'
+REAL_PROFILE = 'bdg2-sixteen-buildings-v1'
+REAL_POLICY = 'local-real-user-service-v1'
+REAL_DATASET = real_silver_workload._REFERENCE
 SOURCES = ('electricity', 'metadata', 'weather')
 VERIFIED = 'verified-execution.json'
 PROOF = 'execution-proof.json'
@@ -76,6 +80,31 @@ CHECKS = {
     'weather': 'full_capture_context_electric_passed',
     **{name: gold.RECONCILIATION for name in gold.PRODUCTS},
 }
+REAL_GRAPH = {
+    **GRAPH, 'iqr': ('electrical',),
+    'energy_periods': ('electrical', 'iqr', 'contextual'),
+    'energy_profiles': ('electrical', 'iqr', 'contextual'),
+}
+REAL_ROWS = {
+    'bronze_electricity': 17544, 'bronze_metadata': 1636, 'bronze_weather': 331166,
+    'electrical': 280704, 'iqr': 16, 'contextual_capture': 280704, 'contextual': 280704,
+    'weather_capture': 280704, 'weather': 280704, 'energy_periods': 15918, 'energy_profiles': 3376,
+    'weather_observations': 280704, 'weather_coverage': 3200,
+}
+REAL_CONTRACTS = {
+    **CONTRACTS, 'electrical': [real_silver_workload.boundary.TRANSFORM],
+    'iqr': [iqr.IQR_METHOD], 'energy_periods': [analytics.METHODOLOGY], 'energy_profiles': [analytics.METHODOLOGY],
+    'contextual_capture': [contextual_identity.ENRICHMENT_VERSION, contextual_identity.HISTORICAL_ZONE_PROFILE],
+    'contextual': [contextual_identity.ENRICHMENT_VERSION],
+    'weather_capture': _WEATHER_METHOD, 'weather': _WEATHER_METHOD,
+}
+REAL_CHECKS = {
+    **CHECKS, 'electrical': 'raw-csv-and-cohort-reconciled', 'iqr': 'independent-iqr-and-multiset-reconciled',
+    'energy_periods': 'nominal-grid-and-iqr-reconciled', 'energy_profiles': 'nominal-grid-reconciled',
+}
+REAL_CHECK_INPUTS = {**CHECK_INPUTS, 'electrical': ('bronze_metadata',), 'contextual': ('electrical',),
+                     'weather_capture': ('contextual',)}
+REAL_GOLD = ('energy_periods', 'energy_profiles', 'weather_observations', 'weather_coverage')
 
 
 class ExecutionError(supervisor.SupervisorError):
@@ -91,6 +120,12 @@ def config_for(root: Path) -> BronzeConfig:
     raw = root / 'raw'
     return BronzeConfig(raw, root / 'lakehouse', raw / 'electricity.csv', raw / 'metadata.csv',
                         'synthetic', DATASET, weather=raw / 'weather.csv')
+
+
+def real_config(root, identity):
+    paths = {name: Path(path) for name, path in identity['paths'].items()}
+    return BronzeConfig(Path(identity['raw_root']), root / 'lakehouse', paths['electricity'],
+                        paths['metadata'], 'real', REAL_DATASET, weather=paths['weather'])
 
 
 def read_record(path):
@@ -130,16 +165,23 @@ def validate(record, execution_id, *, accepted):
     keys = ('manifest_schema', 'contract_version', 'execution_id', 'status', 'data_kind',
             'profile', 'dataset', 'history', 'environment', 'products')
     version = record.get('contract_version') if isinstance(record, dict) else None
+    real = isinstance(record, dict) and record.get('profile') == REAL_PROFILE
+    graph, contracts, checks, check_inputs = (
+        (REAL_GRAPH, REAL_CONTRACTS, REAL_CHECKS, REAL_CHECK_INPUTS) if real
+        else (GRAPH, CONTRACTS, CHECKS, CHECK_INPUTS))
     versioned = accepted and version in (2, LOCAL_VERSION)
     completion = 'acceptance' if versioned else 'supervision'
     require(_keys(record, (*keys, completion) if accepted else keys)
             and record['manifest_schema'] == 'tfm-execution-manifest'
-            and type(version) is int and (version == VERSION or versioned)
-            and record['execution_id'] == execution_id and record['data_kind'] == 'synthetic'
-            and record['profile'] == PROFILE and record['status'] == ('accepted' if accepted else 'verified'),
+            and type(version) is int and (version == LOCAL_VERSION if real else (version == VERSION or versioned))
+            and record['execution_id'] == execution_id and record['data_kind'] == ('real' if real else 'synthetic')
+            and record['profile'] == (REAL_PROFILE if real else PROFILE)
+            and record['status'] == ('accepted' if accepted else 'verified'),
             'Incompatible execution manifest or execution identity')
     dataset, environment, pinned, products = (record[key] for key in ('dataset', 'environment', 'history', 'products'))
-    require(_keys(dataset, ('reference', 'source_sha256')) and dataset['reference'] == DATASET
+    dataset_keys = ('reference', 'source_sha256', 'inventory_sha256') if real else ('reference', 'source_sha256')
+    require(_keys(dataset, dataset_keys) and dataset['reference'] == (REAL_DATASET if real else DATASET)
+            and (not real or _hash(dataset['inventory_sha256']))
             and _keys(dataset['source_sha256'], SOURCES) and all(map(_hash, dataset['source_sha256'].values())),
             'Execution dataset identity is incomplete')
     require(_keys(environment, ('spark_version', 'spark_profile_sha256', 'sql_timezone',
@@ -152,18 +194,25 @@ def validate(record, execution_id, *, accepted):
             and _hash(pinned['sha256']) and bronze.identity_sha256(pinned['identity']) == pinned['sha256'],
             'Historical Silver identity is incomplete or differs')
     historical = pinned['identity']
-    require(_keys(historical, ('identity_version', 'kind', 'publication_id', 'bronze', 'products',
+    if real:
+        require(_keys(historical, ('bronze', 'sources', 'timezone_evidence'))
+                and _keys(historical['sources'], ('raw_root', 'paths'))
+                and _keys(historical['sources']['paths'], SOURCES)
+                and isinstance(historical['bronze'], dict) and isinstance(historical['timezone_evidence'], list),
+                'Incompatible retained real execution identity')
+    else:
+        require(_keys(historical, ('identity_version', 'kind', 'publication_id', 'bronze', 'products',
                                'timezone_evidence'))
             and type(historical['identity_version']) is int and historical['identity_version'] == history._CONTRACT
             and historical['kind'] == 'weather' and historical['publication_id'] == execution_id
             and isinstance(historical['bronze'], dict) and isinstance(historical['products'], dict)
             and isinstance(historical['timezone_evidence'], list), 'Incompatible historical execution identity')
-    require(_keys(products, GRAPH), 'Mandatory execution products differ')
+    require(_keys(products, graph), 'Mandatory execution products differ')
     table_ids = set()
-    for name in GRAPH:
+    for name in graph:
         row = products[name]
         require(_keys(row, ('identity', 'contracts', 'dependencies', 'reconciliation'))
-                and row['contracts'] == CONTRACTS[name], f'Incompatible contract for {name}')
+                and row['contracts'] == contracts[name], f'Incompatible contract for {name}')
         pin = row['identity']
         common = ('publication_id', 'delta_table_id', 'delta_version', 'schema_sha256',
                   'output_rows', 'commit_sha256')
@@ -172,26 +221,29 @@ def validate(record, execution_id, *, accepted):
         require(_keys(pin, (*common, *physical)) and _uuid(pin['delta_table_id'])
                 and type(pin['delta_version']) is int and pin['delta_version'] == 0
                 and type(pin['output_rows']) is int and pin['output_rows'] > 0
+                and (not real or pin['output_rows'] == REAL_ROWS[name])
                 and all(_hash(pin[key]) for key in ('schema_sha256', 'commit_sha256', *physical)),
                 f'Invalid table UUID, version or integrity identity for {name}')
         publication_id = (historical['bronze'].get('publication_id')
                           if name.startswith('bronze_') else
-                          f'{execution_id}/{name}' if name in gold.PRODUCTS else execution_id)
+                          f'{execution_id}/{name}' if name in (REAL_GOLD if real else gold.PRODUCTS)
+                          else f'{execution_id}-{name.replace("_", "-")}' if real else execution_id)
         require(isinstance(publication_id, str) and pin['publication_id'] == publication_id
                 and pin['delta_table_id'] not in table_ids,
                 f'Substituted or mixed execution product {name}')
         table_ids.add(pin['delta_table_id'])
-        require(row['dependencies'] == parents(products, GRAPH[name]), f'Direct dependencies differ for {name}')
+        require(row['dependencies'] == parents(products, graph[name]), f'Direct dependencies differ for {name}')
         proof = row['reconciliation']
-        require(_keys(proof, ('check', 'evidence_sha256', 'inputs')) and proof['check'] == CHECKS[name]
-                and _hash(proof['evidence_sha256']) and proof['inputs'] == parents(products, CHECK_INPUTS.get(name, ())),
+        require(_keys(proof, ('check', 'evidence_sha256', 'inputs')) and proof['check'] == checks[name]
+                and _hash(proof['evidence_sha256']) and proof['inputs'] == parents(products, check_inputs.get(name, ())),
                 f'Reconciliation evidence differs for {name}')
     if versioned:
         proof = record['acceptance']
         require(_keys(proof, ('integrity', 'operational_safety', 'metric_validity')),
                 'Missing protected execution acceptance evidence')
         integrity, safety = proof['integrity'], proof['operational_safety']
-        policy_key, policy_value = ('policy_version', 1) if version == 2 else ('policy', LOCAL_POLICY)
+        policy_key, policy_value = ('policy_version', 1) if version == 2 else (
+            'policy', REAL_POLICY if real else LOCAL_POLICY)
         require(_keys(integrity, ('status', 'candidate_sha256')) and integrity['status'] == 'verified'
                 and _hash(integrity['candidate_sha256'])
                 and _keys(safety, ('status', policy_key, 'proof_sha256'))
@@ -211,6 +263,54 @@ def _entry(products, name, pin, evidence):
         'reconciliation': {'check': CHECKS[name], 'evidence_sha256': evidence,
                            'inputs': parents(products, CHECK_INPUTS.get(name, ()))},
     }
+
+
+def real_folder(root, execution_id, role):
+    if role in REAL_GOLD:
+        return root / 'gold' / role
+    return root / 'silver-publications' / f'{execution_id}-{role.replace("_", "-")}'
+
+
+def real_table(root, execution_id, role):
+    return real_folder(root, execution_id, role) / ('silver_iqr_limits' if role == 'iqr' else 'table')
+
+
+def real_product(root, execution_id, role, products, *, finalized=True):
+    """Rebuild real product identity from its exact commit and retained evidence."""
+    folder = real_folder(root, execution_id, role)
+    table = real_table(root, execution_id, role)
+    intent = iqr._read(folder / 'intent.json')
+    marker = iqr._read(folder / 'completed.json') if finalized else None
+    commit, metadata = weather_capture.physical_commit(table, intent)
+    schema = bronze._object(metadata['schemaString'])
+    dependency_pins = parents(products, REAL_GRAPH[role])
+    require(intent['dependencies'] == dependency_pins, f'Retained direct dependencies differ for {role}')
+    tree = weather_tree_fingerprint(table)
+    if marker is not None:
+        publication_id = marker['publication_id'] if role != 'iqr' else marker['intent']['publication_id']
+        require(publication_id == intent['publication_id'] and (role != 'iqr' or marker['intent'] == intent)
+                and marker['delta_table_id'] == commit['delta_table_id']
+                and marker['delta_version'] == commit['delta_version']
+                and marker.get('commit_sha256', commit['commit_sha256']) == commit['commit_sha256']
+                and marker.get('physical_tree_sha256', tree) == tree
+                and ('schema' not in marker or marker['schema'] == schema)
+                and marker['output_rows'] == REAL_ROWS[role]
+                and marker.get('status') in ('passed', 'reconciled'),
+                f'Real reconciliation or product identity differs for {role}')
+    pin = {key: commit[key] for key in ('delta_table_id', 'delta_version', 'commit_sha256')}
+    pin.update(publication_id=intent['publication_id'], schema_sha256=bronze.identity_sha256(schema),
+               output_rows=REAL_ROWS[role], physical_tree_sha256=tree, intent_sha256=bronze.identity_sha256(intent))
+    return {'identity': pin, 'contracts': REAL_CONTRACTS[role], 'dependencies': dependency_pins,
+            'reconciliation': {'check': REAL_CHECKS[role], 'evidence_sha256': bronze.identity_sha256(marker),
+                               'inputs': parents(products, REAL_CHECK_INPUTS.get(role, ()))}}
+
+
+def real_products_from_records(root, execution_id, historical):
+    products = _bronze_products(historical)
+    for role in REAL_GRAPH:
+        if role not in products:
+            products[role] = real_product(root, execution_id, role, products)
+    return products
 
 
 def _folder(root, name, execution_id):
@@ -315,7 +415,8 @@ def verify_retained(root, execution_id, record):
     """Verify local retained records and physical hashes without starting Spark."""
     pinned = record['history']['identity']
     selected = pinned['bronze']
-    config = config_for(root)
+    real = record['profile'] == REAL_PROFILE
+    config = real_config(root, pinned['sources']) if real else config_for(root)
     actual, _ = bronze._inspect(config, selected['publication_id'], selected['manifest_sha256'])
     bronze._match(selected, actual)
     require(record['dataset']['source_sha256'] == {
@@ -323,6 +424,14 @@ def verify_retained(root, execution_id, record):
         'Bronze source hashes differ from the execution')
     require(record['environment']['timezone_resources_sha256'] == bronze.identity_sha256(pinned['timezone_evidence']),
             'Execution timezone evidence differs')
+    if real:
+        folder = real_folder(root, execution_id, 'contextual_capture')
+        require(iqr._read(folder / 'completed.json')['timezone_evidence'] == pinned['timezone_evidence'],
+                'Real contextual timezone resources differ')
+        products = real_products_from_records(root, execution_id, pinned)
+        require(bronze.identity_sha256(products) == bronze.identity_sha256(record['products']),
+                'Real execution product identity differs')
+        return
     current, *_ = history._inspect(root, 'weather', execution_id, actual)
     require(bronze.identity_sha256(current) == record['history']['sha256'], 'Historical dependencies differ')
     require(bronze.identity_sha256(products_from_records(root, execution_id, pinned)) ==

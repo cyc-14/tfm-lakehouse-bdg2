@@ -15,6 +15,130 @@ from tfm_lakehouse.visualization import boundary, datasets, report
 _REQUIRE = boundary.require
 
 
+def extract_execution(spark, execution_id, manifest_sha256, output):
+    """Materialize the plotting inputs while the accepted Gold selection is verified."""
+    from tfm_lakehouse import execution_manifest as manifest, execution_publication as execution
+    from tfm_lakehouse.gold.analytics import METHODOLOGY
+
+    with execution.open_execution(spark, execution_id, execution_id, manifest_sha256, profile='real',
+                                  roles=manifest.REAL_GOLD) as (accepted, frames):
+        definitions = datasets.extract(frames, output)
+        for name, item in definitions.items():
+            path = output / f'{name}.csv'
+            item.update(path=f'plotting-data/{path.name}', sha256=boundary.digest(path), methodology=METHODOLOGY,
+                        gold={role: accepted['products'][role] for role in item.pop('source_tables')})
+    return definitions
+
+
+def extract_worker(request_path, group):
+    """Extract read-only Gold inputs inside the common local user service."""
+    from tfm_lakehouse import execution_manifest as manifest, local_execution as local
+    from tfm_lakehouse import resource_linux as linux, resource_spark
+
+    request, request_sha = manifest.read_record(Path(request_path))
+    campaign, invocation = local.worker_campaign(request, group)
+    root = campaign.root
+    plots = root / 'portfolio/plotting-data'
+    scratch = root / 'evidence/visualization-workload'
+    with linux.campaign_directory(root) as fd:
+        shared.restrict_writes([plots, scratch, root / 'temp', root / 'spark-local'], linux._mount_id(fd))
+    profile = resource_spark.spark_profile(root, scratch.name)
+    _REQUIRE(profile == request['spark'], 'Visualization Spark artifacts differ')
+    os.environ['SPARK_LOCAL_IP'] = '127.0.0.1'
+    selected = request['selection']
+    with resource_spark.execution_session(campaign, profile, 'tfm-local-visualization') as spark:
+        definitions = extract_execution(spark, selected['execution_id'], selected['manifest_sha256'], plots)
+    with supervisor._directory(scratch) as fd:
+        supervisor._write_record(fd, 'extraction.json', {
+            'request_sha256': request_sha, 'invocation_id': invocation, 'cgroup': group,
+            'gateway_exit_code': 0, 'datasets': definitions,
+        })
+
+
+def render_execution(execution_id, manifest_sha256, run_id):
+    """Run verified extraction in the local service, then render the existing portfolio."""
+    from time import monotonic_ns
+
+    from tfm_lakehouse import execution_manifest as manifest, execution_publication as execution
+    from tfm_lakehouse import local_execution as local, resource_spark
+    from tfm_lakehouse.gold.analytics import METHODOLOGY
+    from tfm_lakehouse.silver.silver_synthetic_publication import _exclusive_json
+
+    started = monotonic_ns()
+    source, _, accepted = execution._select(execution_id, execution_id, manifest_sha256, profile='real')
+    source_evidence = source / 'evidence' / execution._RUN
+    accepted_request, request_sha = manifest.read_record(source_evidence / local._REQUEST)
+    source_safety, safety_sha = manifest.read_record(source_evidence / local._SAFETY)
+    _REQUIRE(source_safety['request_sha256'] == request_sha
+             and accepted['acceptance']['operational_safety']['proof_sha256'] == safety_sha,
+             'Accepted Gold execution resources or request changed')
+    memory_max = local._request_memory(accepted_request)
+    campaign = workspace.reserve_campaign(run_id, run_id, profile='real')
+    root = campaign.root
+    result = root / 'portfolio'
+    plots, figures = result / 'plotting-data', result / 'figures'
+    jars, evidence = root / 'ivy/jars', root / 'evidence/visualization'
+    scratch = root / 'evidence/visualization-workload'
+    for folder in (jars, evidence, scratch, result, plots, figures):
+        folder.mkdir(mode=0o700)
+    for name in workspace.CAMPAIGN_JARS:
+        local._copy_input(source / 'ivy' / 'jars' / name, jars / name, accepted_request['spark']['jars_sha256'][name],
+                          resource_spark._digest_jar)
+    request = {'policy': manifest.REAL_POLICY, 'root': str(root), 'execution_id': run_id, 'owner_id': run_id,
+               'execution': {'approval_sha256': accepted_request['execution']['approval_sha256'],
+                             'memory_max': memory_max},
+               'selection': {'execution_id': execution_id, 'manifest_sha256': manifest_sha256},
+               'spark': resource_spark.spark_profile(root, scratch.name)}
+    request_path = evidence / 'request.json'
+    with supervisor._directory(evidence) as fd:
+        supervisor._write_record(fd, request_path.name, request)
+        command = local.worker_command(root, request_path, __name__, 'extract_worker')
+        try:
+            safety = local._managed(root, command, started, policy_id=manifest.REAL_POLICY, memory_max=memory_max)
+            local._verify_observations(safety, memory_max)
+            supervisor._write_record(fd, 'local-safety.json', safety)
+        except Exception as error:
+            supervisor._write_record(fd, 'failure.json', {'type': type(error).__name__, 'message': str(error),
+                                                          'notes': getattr(error, '__notes__', [])})
+            raise
+    extraction, extraction_sha = manifest.read_record(scratch / 'extraction.json')
+    _REQUIRE(extraction['request_sha256'] == supervisor._digest(request)
+             and extraction['invocation_id'] == safety['manager']['InvocationID']
+             and extraction['cgroup'] == safety['cgroup'] and extraction['gateway_exit_code'] == 0,
+             'Visualization extraction or Spark shutdown evidence differs')
+    definitions = extraction['datasets']
+    _REQUIRE(all(boundary.digest(result / item['path']) == item['sha256'] for item in definitions.values()),
+             'Visualization plotting inputs changed')
+
+    os.environ.update(MPLBACKEND='Agg', MPLCONFIGDIR=str(root / 'temp'))
+    from tfm_lakehouse.visualization.figures import render as generate
+
+    summary = report.summarize(plots)
+    _exclusive_json(evidence / 'analytical-summary.json', summary)
+    _REQUIRE(not summary['discrepancies'], 'Gold values differ from the analytical reference')
+    catalogue = report.catalogue(summary)
+    generate(plots, figures)
+    report.write_portfolio(result, catalogue, {name: {'source_tables': list(item['gold'])}
+                                               for name, item in definitions.items()}, summary, publication=execution_id)
+    for name, item in catalogue.items():
+        item.update(files=[f'figures/{name}.{ext}' for ext in ('png', 'svg', 'pdf')],
+                    sources={role: definitions[key]['gold'][role] for key in item['datasets']
+                             for role in definitions[key]['gold']})
+    execution._select(execution_id, execution_id, manifest_sha256, profile='real')
+    _exclusive_json(result / 'figuras.json', {
+        'publication': execution_id, 'manifest_sha256': manifest_sha256, 'methodology': METHODOLOGY,
+        'datasets': definitions, 'figures': catalogue, 'portfolio': 'figures/portafolio.pdf',
+    })
+    artifacts = {str(path.relative_to(result)): {'sha256': boundary.digest(path), 'bytes': path.stat().st_size}
+                 for path in sorted(result.rglob('*')) if path.is_file()}
+    _exclusive_json(evidence / 'verification.json', {
+        'status': 'verified', 'selection': request['selection'], 'extraction_sha256': extraction_sha,
+        'local_safety_sha256': supervisor._digest(safety), 'artifacts': artifacts,
+        'unchanged_gold_and_dependencies': True, 'spark_gateway_closed_before_plotting': True,
+    })
+    return result
+
+
 def _write(directory, name, value, mount):
     with shared.checked_directory(directory, mount) as fd:
         supervisor._write_record(fd, name, value)

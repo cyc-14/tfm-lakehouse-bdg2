@@ -30,6 +30,8 @@ def test_common_execution_config(monkeypatch, tmp_path):
 
 
 def test_real_and_ambiguous_profiles_do_not_dispatch(monkeypatch, tmp_path):
+    from hashlib import sha256
+
     path = tmp_path / 'run.toml'
     path.write_text('profile = "production"')
     with pytest.raises(ConfigurationError, match='synthetic or real'):
@@ -39,7 +41,13 @@ def test_real_and_ambiguous_profiles_do_not_dispatch(monkeypatch, tmp_path):
     with pytest.raises(manifest.ExecutionError, match='explicit authorization'):
         local.run(path)
     monkeypatch.setenv('TFM_REAL_CONFIG', str(path))
-    with pytest.raises(manifest.ExecutionError, match='real profile is unavailable'):
+    with pytest.raises(manifest.ExecutionError, match='explicit authorization'):
+        local.run(path)
+    monkeypatch.setenv('TFM_REAL_EXECUTION_SHA256', 'a' * 64)
+    with pytest.raises(ConfigurationError, match='authorized SHA-256'):
+        local.run(path)
+    monkeypatch.setenv('TFM_REAL_EXECUTION_SHA256', sha256(path.read_bytes()).hexdigest())
+    with pytest.raises(manifest.ExecutionError, match='Invalid execution contract'):
         local.run(path)
 
 

@@ -211,13 +211,13 @@ def catalogue(summary):
     return result
 
 
-def write_portfolio(root, figures, definitions, summary, *, data_prefix="plotting-data"):
+def write_portfolio(root, figures, definitions, summary, *, data_prefix="plotting-data", publication=PUBLICATION):
     from tfm_lakehouse.visualization.figures import es
 
     days = ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")
     outline = ["# Figuras y pies para la memoria", "", "[Portafolio PDF](figures/portafolio.pdf) · "
                "[Resultados descriptivos](resultados.md) · [Manifiesto reproducible](figuras.json)", "",
-               f"Fuente común Gold `{PUBLICATION}`, versión Delta 0.", ""]
+               f"Fuente común Gold `{publication}`, versión Delta 0.", ""]
     for group in ("Principal", "Complementaria"):
         outline.extend((f"## {group}", ""))
         for key, fig in figures.items():
@@ -248,7 +248,7 @@ def write_portfolio(root, figures, definitions, summary, *, data_prefix="plottin
     hour = s["profiles"]["hour"]
     wallace = next(r for r in s["building_study"] if r["building_id"] == "Fox_lodging_Wallace")
     values = [
-        "# Resultados descriptivos de H08", "",
+        "# Resultados descriptivos de H08" if publication == PUBLICATION else "# Resultados descriptivos", "",
         f"La cohorte registró **{kwh(cohort)} kWh** en 2016–2017. Hubo "
         f"{es(int(cohort['eligible_positions']))} lecturas elegibles de {es(int(cohort['expected_positions']))} "
         f"posiciones, {es(int(cohort['missing_positions']))} ausencias, {es(int(cohort['zero_positions']))} ceros "

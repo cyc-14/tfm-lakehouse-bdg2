@@ -17,6 +17,37 @@ INTENT_CONTRACT_VERSION = 2
 _ZONE_EVIDENCE = StructType([StructField("status", StringType(), False),
                              StructField("resource", StringType(), True),
                              StructField("sha256", StringType(), True)])
+HISTORICAL_ZONE_PROFILE = 'bdg2-historical-zone-resources-v1'
+HISTORICAL_LONDON_SHA256 = 'c85495070dca42687df6a1c3ee780a27cbcb82f1844750ea6f642833a44d29b4'
+_HISTORICAL_UNRESOLVED = ('US/Central', 'US/Eastern', 'US/Mountain')
+
+
+def historical_zone_records(london):
+    return [{'timezone': 'Europe/London', 'status': 'valid', 'resource': f'file:{london}',
+             'sha256': HISTORICAL_LONDON_SHA256}, *[
+                 {'timezone': label, 'status': 'unknown', 'resource': None, 'sha256': None}
+                 for label in _HISTORICAL_UNRESOLVED]]
+
+
+def historical_zone(london):
+    """Use exactly the historical resource set on driver and Python workers."""
+    from tfm_lakehouse.ingestion.historical_snapshot import _regular
+
+    with _regular(london) as stream:
+        content = stream.read(1024**2 + 1)
+    iqr._require(len(content) <= 1024**2 and sha256(content).hexdigest() == HISTORICAL_LONDON_SHA256,
+                 'Historical Europe/London resource differs')
+    ZoneInfo.from_file(BytesIO(content), key='Europe/London')
+    records = {row['timezone']: row for row in historical_zone_records(london)}
+
+    def resolve(label):
+        if label is None or label == '':
+            return ('null' if label is None else 'empty'), None, None
+        iqr._require(label in records, 'Timezone label is outside the historical cohort resource set')
+        row = records[label]
+        return row['status'], row['resource'], row['sha256']
+
+    return resolve
 
 
 def _controlled_zone(name):

@@ -1,5 +1,6 @@
 """TOML configuration with paths relative to the file, never the working directory."""
 from dataclasses import dataclass
+from hashlib import sha256
 import os
 from pathlib import Path
 import stat
@@ -144,12 +145,14 @@ def load_config(path: Path) -> BronzeConfig:
         raise ConfigurationError(f"Configuración inválida {path}: {exc}") from exc
 
 
-def load_execution_config(path: Path) -> dict:
+def load_execution_config(path: Path, *, expected_sha256: str | None = None) -> dict:
     """Load the common execution profile without opening sources or reserving output."""
     try:
-        with path.expanduser().open('rb') as handle:
-            data = tomllib.load(handle)
-    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raw = path.expanduser().read_bytes()
+        if expected_sha256 is not None and sha256(raw).hexdigest() != expected_sha256:
+            raise ConfigurationError('Execution configuration differs from the authorized SHA-256')
+        data = tomllib.loads(raw.decode('utf-8'))
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError) as exc:
         raise ConfigurationError(f'Invalid execution configuration {path}: {exc}') from exc
     if data.get('profile') not in ('synthetic', 'real'):
         raise ConfigurationError('Execution profile must be synthetic or real')

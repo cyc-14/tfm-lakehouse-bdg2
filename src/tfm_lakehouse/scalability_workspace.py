@@ -1,7 +1,7 @@
-"""Explicitly reserved local workspaces for synthetic scalability campaigns.
+"""Explicitly reserved workspaces for local executions and synthetic campaigns.
 
 This is a cooperative local boundary, not isolation against a hostile process
-that replaces directories after validation. Never use it for real sources.
+that replaces directories after validation. Originals stay outside reservations.
 """
 from dataclasses import dataclass
 from contextvars import ContextVar
@@ -20,6 +20,7 @@ class WorkspaceError(RuntimeError):
 
 PROJECT_ROOT = Path(__file__).absolute().parents[2]
 SCALABILITY_ROOT = PROJECT_ROOT / "data/lakehouse/synthetic/scalability"
+REAL_EXECUTION_ROOT = PROJECT_ROOT / "data/lakehouse/real/executions"
 CAMPAIGN_JARS = ("io.delta_delta-spark_2.12-3.3.3.jar", "io.delta_delta-storage-3.3.3.jar",
                  "org.antlr_antlr4-runtime-4.9.3.jar")
 _IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
@@ -71,6 +72,7 @@ class Campaign:
     root: Path
     campaign_id: str
     owner_id: str
+    profile: str = 'synthetic'
 
 
 def _id(value: str) -> None:
@@ -82,9 +84,10 @@ def _real_config_present() -> bool:
     return "TFM_REAL_CONFIG" in os.environ
 
 
-def _lexical_root(path: Path) -> Path:
+def _lexical_root(path: Path, namespace=None) -> Path:
+    namespace = SCALABILITY_ROOT if namespace is None else namespace
     if (not isinstance(path, Path) or not path.is_absolute() or ".." in path.parts
-            or path.parent != SCALABILITY_ROOT or not _IDENTIFIER.fullmatch(path.name)):
+            or path.parent != namespace or not _IDENTIFIER.fullmatch(path.name)):
         raise WorkspaceError("Campaign path is outside the authorized namespace")
     return path
 
@@ -113,8 +116,9 @@ def _check_tree(root: Path) -> None:
                     raise WorkspaceError("Campaign contains a link or special file")
 
 
-def _check_git_exclusion() -> None:
-    relative = SCALABILITY_ROOT.relative_to(PROJECT_ROOT).as_posix() + "/"
+def _check_git_exclusion(namespace=None) -> None:
+    namespace = SCALABILITY_ROOT if namespace is None else namespace
+    relative = namespace.relative_to(PROJECT_ROOT).as_posix() + "/"
     env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
     try:
         ignored = subprocess.run(["git", "--no-optional-locks", "check-ignore", "-q", "--", relative],
@@ -159,23 +163,28 @@ def _reject_submounts(root: Path) -> None:
         raise WorkspaceError("Campaign contains a nested filesystem mount")
 
 
-def reserve_campaign(campaign_id: str, owner_id: str) -> Campaign:
+def reserve_campaign(campaign_id: str, owner_id: str, *, profile='synthetic') -> Campaign:
     """Create a new campaign once; retain incomplete state after any failure."""
     _id(campaign_id)
     _id(owner_id)
-    root = _lexical_root(SCALABILITY_ROOT / campaign_id)
-    if _real_config_present():
+    if profile not in ('synthetic', 'real'):
+        raise WorkspaceError('Invalid execution profile')
+    namespace = SCALABILITY_ROOT if profile == 'synthetic' else REAL_EXECUTION_ROOT
+    root = _lexical_root(namespace / campaign_id, namespace)
+    if profile == 'synthetic' and _real_config_present():
         raise WorkspaceError("Real configuration must be unset")
-    _check_git_exclusion()
+    _check_git_exclusion() if profile == 'synthetic' else _check_git_exclusion(namespace)
     _check_components(root)
-    SCALABILITY_ROOT.mkdir(parents=True, exist_ok=True)
-    _check_components(SCALABILITY_ROOT)
-    _check_disk_backed(SCALABILITY_ROOT)
+    namespace.mkdir(parents=True, exist_ok=True)
+    _check_components(namespace)
+    _check_disk_backed(namespace)
     try:
         root.mkdir(mode=0o700)
     except FileExistsError as exc:
         raise WorkspaceError("Campaign is already reserved") from exc
     marker = {"campaign_id": campaign_id, "owner_id": owner_id, "contract_version": 1}
+    if profile == 'real':
+        marker['profile'] = profile
     # Exclusive marker and directories make partial initialization visible; never clean it up.
     fd = os.open(root / "owner.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as stream:
@@ -184,7 +193,7 @@ def reserve_campaign(campaign_id: str, owner_id: str) -> Campaign:
         os.fsync(stream.fileno())
     for name in _LAYOUT:
         (root / name).mkdir(mode=0o700)
-    campaign = Campaign(root, campaign_id, owner_id)
+    campaign = Campaign(root, campaign_id, owner_id, profile)
     _AUTHORIZED[root] = campaign
     return campaign
 
@@ -194,13 +203,17 @@ def validate_campaign(campaign: Campaign) -> Path:
         raise WorkspaceError("Explicit campaign ownership is required")
     _id(campaign.campaign_id)
     _id(campaign.owner_id)
-    root = _lexical_root(campaign.root)
-    if root.name != campaign.campaign_id or _real_config_present():
+    if campaign.profile not in ('synthetic', 'real'):
+        raise WorkspaceError('Invalid execution profile')
+    synthetic = campaign.profile == 'synthetic'
+    namespace = SCALABILITY_ROOT if synthetic else REAL_EXECUTION_ROOT
+    root = _lexical_root(campaign.root, namespace)
+    if root.name != campaign.campaign_id or (synthetic and _real_config_present()):
         raise WorkspaceError("Campaign identity or environment differs")
     # The coordinator checked Git before starting the private mount namespace.
     # The child has only the independently pinned campaign and runtime mounts.
     if not protected_view(root):
-        _check_git_exclusion()
+        _check_git_exclusion() if synthetic else _check_git_exclusion(namespace)
         _reject_submounts(root)
         _check_disk_backed(root)
     _check_components(root)
@@ -217,8 +230,10 @@ def validate_campaign(campaign: Campaign) -> Path:
     finally:
         if fd >= 0:
             os.close(fd)
-    if actual != {"campaign_id": campaign.campaign_id, "owner_id": campaign.owner_id,
-                  "contract_version": 1}:
+    expected = {"campaign_id": campaign.campaign_id, "owner_id": campaign.owner_id, "contract_version": 1}
+    if not synthetic:
+        expected['profile'] = 'real'
+    if actual != expected:
         raise WorkspaceError("Campaign ownership differs")
     for name in _LAYOUT:
         if not (root / name).is_dir():
@@ -228,11 +243,12 @@ def validate_campaign(campaign: Campaign) -> Path:
     return root
 
 
-def authorize_campaign(campaign_id: str, owner_id: str) -> Campaign:
+def authorize_campaign(campaign_id: str, owner_id: str, *, profile='synthetic') -> Campaign:
     """Explicitly attach to a complete retained campaign owned by the caller."""
     _id(campaign_id)
     _id(owner_id)
-    campaign = Campaign(SCALABILITY_ROOT / campaign_id, campaign_id, owner_id)
+    namespace = REAL_EXECUTION_ROOT if profile == 'real' else SCALABILITY_ROOT
+    campaign = Campaign(namespace / campaign_id, campaign_id, owner_id, profile)
     validate_campaign(campaign)
     _AUTHORIZED[campaign.root] = campaign
     return campaign

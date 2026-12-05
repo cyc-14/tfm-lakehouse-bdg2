@@ -1,6 +1,7 @@
 """One local user service and one acceptance decision for a complete execution."""
 
 import logging
+from hashlib import sha256
 import os
 from pathlib import Path
 import re
@@ -14,9 +15,11 @@ from tfm_lakehouse import resource_limits as limits, resource_linux as linux
 from tfm_lakehouse import resource_sampler as sampling, resource_spark
 from tfm_lakehouse import resource_supervisor as supervisor, scalability_workspace as workspace
 from tfm_lakehouse.config import load_execution_config
+from tfm_lakehouse.ingestion import historical_snapshot as bronze
 from tfm_lakehouse.protected_execution_systemd import (
     _account, _control_dir, _scopes, _storage, _unused, _wait,
 )
+from tfm_lakehouse.silver import contextual_identity, real_silver_preflight
 from tfm_lakehouse.silver.real_silver_boundary import restrict_writes
 from tfm_lakehouse.silver.silver_synthetic_publication import _open_regular
 
@@ -41,24 +44,35 @@ _INVOCATION = re.compile(r'(?!0{32})[0-9a-f]{32}\Z')
 
 
 def _inputs(path, data):
-    if data['profile'] == 'real':
-        manifest.require('TFM_REAL_CONFIG' in os.environ, 'Real execution requires explicit authorization')
-        raise manifest.ExecutionError('The complete real profile is unavailable')
-    manifest.require('TFM_REAL_CONFIG' not in os.environ, 'Real configuration must be unset')
     manifest.require(data.keys() == {'profile', 'sources', 'analysis', 'execution', 'spark', 'resources'}
-                     and data['analysis'] == {'contract': manifest.PROFILE}
-                     and data['resources'] == {'policy': manifest.LOCAL_POLICY}, 'Invalid execution contract')
+                     and data['profile'] in ('synthetic', 'real'), 'Invalid execution contract')
+    real = data['profile'] == 'real'
     locations, spark, sources = (data[key] for key in ('execution', 'spark', 'sources'))
+    spark_keys = {'master', 'jars', 'sha256'}
+    if not real and isinstance(spark, dict) and 'bronze_min_partitions' in spark:
+        manifest.require(type(spark['bronze_min_partitions']) is int and spark['bronze_min_partitions'] in (1, 2),
+                         'Invalid synthetic Bronze partition minimum')
+        spark_keys.add('bronze_min_partitions')
     manifest.require(manifest._keys(locations, ('root', 'temporary')) and locations['temporary'] == 'temp'
-                     and manifest._keys(spark, ('master', 'jars', 'sha256')) and spark['master'] == 'local[2]'
-                     and manifest._keys(spark['sha256'], workspace.CAMPAIGN_JARS)
-                     and manifest._keys(sources, manifest.SOURCES), 'Invalid execution paths or Spark profile')
+                     and manifest._keys(spark, spark_keys) and spark['master'] == 'local[2]'
+                     and manifest._keys(spark['sha256'], workspace.CAMPAIGN_JARS),
+                     'Invalid execution paths or Spark profile')
 
     def absolute(value):
         return Path(os.path.abspath(path.expanduser().absolute().parent / Path(value).expanduser()))
 
-    manifest.require(absolute(locations['root']) == workspace.SCALABILITY_ROOT,
-                     'Output root is outside the reserved synthetic namespace')
+    namespace = workspace.REAL_EXECUTION_ROOT if real else workspace.SCALABILITY_ROOT
+    manifest.require(absolute(locations['root']) == namespace, 'Output root is outside the reserved namespace')
+    jars = absolute(spark['jars'])
+    workspace._check_components(jars)
+    manifest.require(all(map(manifest._hash, spark['sha256'].values())), 'Missing trusted artifact digest')
+    artifacts = {name: (jars / name, digest) for name, digest in spark['sha256'].items()}
+    if real:
+        return _real_inputs(data, absolute), artifacts
+    manifest.require('TFM_REAL_CONFIG' not in os.environ, 'Real configuration must be unset')
+    manifest.require(data['analysis'] == {'contract': manifest.PROFILE}
+                     and data['resources'] == {'policy': manifest.LOCAL_POLICY}
+                     and manifest._keys(sources, manifest.SOURCES), 'Invalid synthetic execution contract')
     fixtures = workspace.PROJECT_ROOT / 'tests' / 'fixtures'
     pins = {}
     for name, item in sources.items():
@@ -69,10 +83,90 @@ def _inputs(path, data):
         workspace._check_components(source.parent)
         pins[name] = (source, item['sha256'])
     manifest.require(len({source for source, _ in pins.values()}) == len(pins), 'Sources must be distinct')
-    jars = absolute(spark['jars'])
-    workspace._check_components(jars)
-    manifest.require(all(map(manifest._hash, spark['sha256'].values())), 'Missing trusted artifact digest')
-    return pins, {name: (jars / name, digest) for name, digest in spark['sha256'].items()}
+    return pins, artifacts
+
+
+def _real_inputs(data, absolute):
+    analysis, sources = data['analysis'], data['sources']
+    manifest.require(manifest._keys(analysis, ('contract', 'timezone_profile', 'london'))
+                     and analysis['contract'] == manifest.REAL_PROFILE
+                     and analysis['timezone_profile'] == contextual_identity.HISTORICAL_ZONE_PROFILE
+                     and manifest._keys(sources, ('root', 'inventory', *manifest.SOURCES)),
+                     'Invalid real analytical contract or source inventory')
+    memory_max = _real_memory(data['resources'])
+    raw = absolute(sources['root'])
+    project = workspace.PROJECT_ROOT
+    manifest.require(raw.is_relative_to(project / 'data/raw') and raw != project / 'data/raw',
+                     'Real inputs must use an isolated raw dataset directory')
+    workspace._check_components(raw)
+    pins = {}
+    expected = {**real_silver_preflight._SOURCE, 'inventory': real_silver_preflight._MANIFEST}
+    for role, relative in expected.items():
+        item = sources[role]
+        manifest.require(manifest._keys(item, ('path', 'sha256', 'bytes'))
+                         and manifest._hash(item['sha256']) and type(item['bytes']) is int and item['bytes'] > 0,
+                         f'Missing reviewed real source identity: {role}')
+        path = absolute(item['path'])
+        manifest.require(path == raw / relative.relative_to(real_silver_preflight._RAW),
+                         f'Real source path differs from the declared raw variant: {role}')
+        pins[role] = {'path': str(path), 'bytes': item['bytes'], 'sha256': item['sha256']}
+    return {'sources': {'raw_root': str(raw), 'paths': {role: pins[role]['path'] for role in manifest.SOURCES}},
+            'source_sha256': {role: pins[role]['sha256'] for role in manifest.SOURCES},
+            'inventory_sha256': pins['inventory']['sha256'], 'pins': pins,
+            'london': str(absolute(analysis['london'])), 'memory_max': memory_max}
+
+
+def _real_memory(resources):
+    manifest.require(manifest._keys(resources, ('policy', 'memory_max_bytes'))
+                     and resources['policy'] == manifest.REAL_POLICY
+                     and type(resources['memory_max_bytes']) is int and resources['memory_max_bytes'] > 0
+                     and resources['memory_max_bytes'] % os.sysconf('SC_PAGE_SIZE') == 0,
+                     'An explicitly approved real memory limit in bytes is required')
+    return resources['memory_max_bytes']
+
+
+def _verify_real_inputs(binding):
+    """Verify the trusted raw files and inventory in place with bounded reads."""
+    project = workspace.PROJECT_ROOT
+    raw = Path(binding['sources']['raw_root'])
+    expected = {**real_silver_preflight._SOURCE, 'inventory': real_silver_preflight._MANIFEST}
+    manifest.require(raw.is_absolute() and '..' not in raw.parts and raw.is_relative_to(project / 'data/raw')
+                     and raw != project / 'data/raw' and manifest._keys(binding['pins'], expected),
+                     'Invalid real input boundary')
+    with linux._absolute_directory(project) as fd:
+        mount = linux._mount_id(fd)
+        for role, relative in expected.items():
+            entry = binding['pins'][role]
+            path = raw / relative.relative_to(real_silver_preflight._RAW)
+            expected_hash = binding['inventory_sha256'] if role == 'inventory' else binding['source_sha256'][role]
+            manifest.require(entry['path'] == str(path) and entry['sha256'] == expected_hash
+                             and (role == 'inventory' or binding['sources']['paths'][role] == str(path)),
+                             'Real source identity differs from the authorized inventory')
+            pin = real_silver_preflight.FileIdentity(path.relative_to(project), entry['bytes'], entry['sha256'])
+            real_silver_preflight._verify_file(pin, fd, mount)
+    inventory = Path(binding['pins']['inventory']['path'])
+    with bronze._regular(inventory) as stream:
+        raw_inventory = stream.read(manifest._MAX_RECORD + 1)
+    manifest.require(len(raw_inventory) <= manifest._MAX_RECORD
+                     and sha256(raw_inventory).hexdigest() == binding['inventory_sha256'],
+                     'Source inventory changed or exceeds its bound')
+    _verify_inventory(bronze._object(raw_inventory), binding['pins'])
+    contextual_identity.historical_zone(Path(binding['london']))
+
+
+def _verify_inventory(inventory, pins):
+    files = inventory.get('files')
+    manifest.require(inventory.get('data_kind') == 'real' and isinstance(files, list)
+                     and len(files) == len(manifest.SOURCES) and all(isinstance(item, dict) for item in files),
+                     'The approved real source inventory must describe the three inputs')
+    by_path = {item.get('relative_path'): item for item in files}
+    for role, relative in real_silver_preflight._SOURCE.items():
+        item = by_path.get(relative.relative_to(real_silver_preflight._RAW).as_posix(), {})
+        pin = pins[role]
+        manifest.require(item.get('size_bytes') == pin['bytes'] and item.get('sha256') == pin['sha256']
+                         and item.get('records') == manifest.REAL_ROWS[f'bronze_{role}']
+                         and item.get('strict_utf8_and_csv_validation') == 'passed',
+                         f'Approved source inventory differs for {role}')
 
 
 def _copy_input(source, target, digest, fingerprint):
@@ -125,11 +219,11 @@ def _slice_command(name, label):
             'MemoryAccounting', 'b', 'true', 'MemorySwapMax', 't', '0', '0')
 
 
-def _service_command(unit, slice_name, label, duration, command):
+def _service_command(unit, slice_name, label, duration, command, memory_max=policy.MEMORY_MAX):
     return ('/usr/bin/systemd-run', '--user', '--no-ask-password', '--quiet', '--job-mode=fail',
             '--expand-environment=no', '--service-type=exec', f'--unit={unit}', f'--slice={slice_name}',
             f'--description={label}', '-p', 'RemainAfterExit=yes', '-p', 'Delegate=no',
-            '-p', f'MemoryMax={policy.MEMORY_MAX}', '-p', 'MemorySwapMax=0', '-p', 'OOMPolicy=kill',
+            '-p', f'MemoryMax={memory_max}', '-p', 'MemorySwapMax=0', '-p', 'OOMPolicy=kill',
             '-p', f'RuntimeMaxSec={duration}s', '-p', 'TimeoutStopSec=30s',
             '-p', 'KillMode=control-group', '--', *command)
 
@@ -162,14 +256,14 @@ def _empty(account):
     return type(populated) is type(tasks) is int and populated == tasks == 0
 
 
-def _verify_terminal(state, before, after):
+def _verify_terminal(state, before, after, memory_max=policy.MEMORY_MAX):
     manifest.require(state.get('ActiveState') == 'active' and state.get('SubState') == 'exited'
                      and state.get('Result') == 'success' and state.get('ExecMainCode') == '1'
                      and state.get('ExecMainStatus') == '0',
                      f'User service did not exit successfully: {state.get("Result")} '
                      f'({state.get("ExecMainCode")}/{state.get("ExecMainStatus")})')
     manifest.require(state.get('Delegate') == 'no' and state.get('KillMode') == 'control-group'
-                     and state.get('MemoryMax') == str(policy.MEMORY_MAX) and state.get('MemorySwapMax') == '0',
+                     and state.get('MemoryMax') == str(memory_max) and state.get('MemorySwapMax') == '0',
                      'User service controls differ')
     manifest.require(_empty(before) and _empty(after) and before['identity'] == after['identity']
                      and isinstance(before['identity'], list) and len(before['identity']) == 2
@@ -177,8 +271,8 @@ def _verify_terminal(state, before, after):
                      'Empty retained containment boundary was not confirmed')
     # The slice accounts for its only service, whose effective limit is checked
     # inside the service. The slice itself need not have a finite hard cap.
-    policy.check_accounting(dict(before, memory_max=policy.MEMORY_MAX),
-                            dict(after, memory_max=policy.MEMORY_MAX))
+    policy.check_accounting(dict(before, memory_max=memory_max), dict(after, memory_max=memory_max),
+                            memory_max=memory_max)
 
 
 def _storage_sample(root, root_fd, tmp_identity):
@@ -213,10 +307,10 @@ def _scope_limits(scopes):
     return [(scope['scope'], scope['limit']) for scope in scopes]
 
 
-def _verify_observations(safety):
+def _verify_observations(safety, memory_max=policy.MEMORY_MAX):
     elapsed = safety['elapsed_ns']
     admission = safety['admission']
-    policy.check_memory(admission, admission=True)
+    policy.check_memory(admission, admission=True, memory_max=memory_max)
     manager = Path(safety['cgroup']).parent.parent
     scopes = ['host', *[str(p) for p in reversed((manager, *manager.parents)) if p != Path('/')],
               'workload']
@@ -226,7 +320,8 @@ def _verify_observations(safety):
     for timestamp, usage in safety['memory']:
         manifest.require(type(timestamp) is int and 0 < timestamp - previous <= _MEMORY_GAP
                          and len(usage) == len(scopes), 'Local memory observation cadence or scopes differ')
-        policy.check_memory([dict(scope, used=used) for scope, used in zip(admission, usage)])
+        policy.check_memory([dict(scope, used=used) for scope, used in zip(admission, usage)],
+                            memory_max=memory_max)
         previous = timestamp
     manifest.require(bool(safety['memory']) and 0 <= elapsed - previous <= _MEMORY_GAP
                      and safety['memory'][-1][1][-1] == safety['terminal']['memory_current'],
@@ -242,7 +337,7 @@ def _verify_observations(safety):
         previous = timestamp
 
 
-def _managed(root, command, campaign_started):
+def _managed(root, command, campaign_started, *, policy_id=manifest.LOCAL_POLICY, memory_max=policy.MEMORY_MAX):
     parent = _manager_group()
     token = uuid4().hex
     label = 'Local Lakehouse execution ' + token
@@ -270,10 +365,11 @@ def _managed(root, command, campaign_started):
             before = _account(path)
             manifest.require(_empty(before) and not any(child.is_dir() for child in path.iterdir()),
                              'Retained user slice was in use before launch')
-            baseline = dict(before, memory_max=policy.MEMORY_MAX)
-            policy.check_accounting(baseline, baseline)
+            baseline = dict(before, memory_max=memory_max)
+            policy.check_accounting(baseline, baseline, memory_max=memory_max)
             admission = sampling.bounded_evidence(lambda _: _scopes(path.parent, 0))
-            if policy.check_memory(admission, admission=True):
+            admission[-1]['limit'] = memory_max
+            if policy.check_memory(admission, admission=True, memory_max=memory_max):
                 _LOGGER.warning('La admisión supera el umbral de aviso de memoria')
             storage_samples = [[0, sampling.bounded_evidence(
                 lambda _, fd: _storage_sample(root, fd, temporary), root_fd)]]
@@ -282,7 +378,7 @@ def _managed(root, command, campaign_started):
                            (campaign_started + limits.CAMPAIGN_STOP_SECONDS * _NS - started) // _NS)
             manifest.require(duration > 0, 'Campaign deadline reached before launch')
             service_attempted = True
-            _call(_service_command(unit, slice_name, label, duration, (*command, group)))
+            _call(_service_command(unit, slice_name, label, duration, (*command, group), memory_max))
             warning = False
             memory_samples = []
             while True:
@@ -299,10 +395,11 @@ def _managed(root, command, campaign_started):
                                  and elapsed - storage_samples[-1][0] < _STORAGE_GAP,
                                  'Mandatory resource observations exceeded their deadline')
                 manifest.require(account['identity'] == before['identity'], 'Retained user cgroup changed')
-                policy.check_accounting(baseline, dict(account, memory_max=policy.MEMORY_MAX))
+                policy.check_accounting(baseline, dict(account, memory_max=memory_max), memory_max=memory_max)
+                current[-1]['limit'] = memory_max
                 manifest.require(_scope_limits(current) == _scope_limits(admission),
                                  'Effective cgroup memory limits changed during execution')
-                if policy.check_memory(current) and not warning:
+                if policy.check_memory(current, memory_max=memory_max) and not warning:
                     warning = True
                     _LOGGER.warning('La ejecución supera el umbral de aviso de memoria')
                 memory_samples.append([elapsed, [scope['used'] for scope in current]])
@@ -317,7 +414,7 @@ def _managed(root, command, campaign_started):
             final_slice = _show(slice_name)
             manifest.require(_owned(final_slice, label, boundary, slice_invocation)
                              and final_slice.get('ControlGroup') == boundary, 'Retained user slice changed')
-            _verify_terminal(state, before, account)
+            _verify_terminal(state, before, account, memory_max)
             final_storage = sampling.bounded_evidence(lambda _, fd: _storage_sample(root, fd, temporary), root_fd)
             ended = time.monotonic_ns()
             storage_samples.append([ended - started, final_storage])
@@ -345,19 +442,20 @@ def _managed(root, command, campaign_started):
                             supervisor._note(failure, f'Could not remove user unit {name}', exc)
     if failure is not None:
         raise failure
-    return {'policy': manifest.LOCAL_POLICY, 'cgroup': group, 'manager': state,
+    return {'policy': policy_id, 'cgroup': group, 'manager': state,
             'slice': final_slice, 'baseline': before, 'terminal': account, 'units_removed': True,
             'admission': admission, 'memory': memory_samples, 'storage': storage_samples,
             'elapsed_ns': ended - started, 'campaign_elapsed_ns': ended - campaign_started}
 
 
-def worker(request_path, group):
-    """Run only the prepared synthetic computation, with write access restricted."""
-    request, request_sha = manifest.read_record(Path(request_path))
+def worker_campaign(request, group):
+    """Check the worker is in the approved service before using its reservation."""
     root = Path(request['root'])
     invocation = os.environ.get('INVOCATION_ID', '')
+    real = request['policy'] == manifest.REAL_POLICY
+    memory_max = _request_memory(request)
     manifest.require(os.geteuid() != 0 and sys.flags.isolated and sys.flags.no_site
-                     and 'TFM_REAL_CONFIG' not in os.environ and request['policy'] == manifest.LOCAL_POLICY
+                     and 'TFM_REAL_CONFIG' not in os.environ
                      and group.startswith('/') and '..' not in Path(group).parts
                      and _INVOCATION.fullmatch(invocation)
                      and Path('/proc/self/cgroup').read_text().strip() == '0::' + group,
@@ -366,21 +464,39 @@ def worker(request_path, group):
     control, mount = _control_dir(leaf)
     with control as fd:
         effective = [linux._control(fd, name, mount) for name in ('memory.max', 'memory.swap.max')]
-    manifest.require(effective == [str(policy.MEMORY_MAX), '0'], 'Effective workload memory limits differ')
-    campaign = workspace.authorize_campaign(request['execution_id'], request['owner_id'])
+    manifest.require(effective == [str(memory_max), '0'], 'Effective workload memory limits differ')
+    campaign = workspace.authorize_campaign(request['execution_id'], request['owner_id'],
+                                            profile='real' if real else 'synthetic')
     manifest.require(root == campaign.root, 'Workload path differs from the reserved execution')
+    return campaign, invocation
+
+
+def worker(request_path, group):
+    """Run the approved profile with writes restricted to its reservation."""
+    request, request_sha = manifest.read_record(Path(request_path))
+    campaign, invocation = worker_campaign(request, group)
+    root = campaign.root
+    real = request['policy'] == manifest.REAL_POLICY
     with linux.campaign_directory(root) as root_fd:
         restrict_writes([root / name for name in _OUTPUTS], linux._mount_id(root_fd))
-    binding = publication.plan(campaign, publication._RUN, prepared_gold=True)
+    binding = request['execution'] if real else publication.plan(
+        campaign, publication._RUN, prepared_gold=True,
+        bronze_min_partitions=request['execution'].get('bronze_min_partitions', 1))
+    if real:
+        _verify_real_inputs(binding)
     profile = resource_spark.spark_profile(root, 'workload')
     manifest.require(binding == request['execution'] and profile == request['spark'],
                      'Workload source or Spark artifacts differ')
     scratch = root / 'evidence' / 'workload'
     os.environ.update(SPARK_LOCAL_IP='127.0.0.1', PYTHONDONTWRITEBYTECODE='1')
-    with resource_spark.execution_session(campaign, profile, 'tfm-local-synthetic-execution') as spark:
-        candidate = publication._build_candidate(
-            spark, campaign, {'run_id': publication._RUN, 'execution': binding, 'spark': profile},
-            prepared_gold=True)
+    with resource_spark.execution_session(campaign, profile, 'tfm-local-execution') as spark:
+        if real:
+            candidate = publication._build_real_candidate(spark, campaign, request)
+            _verify_real_inputs(binding)
+        else:
+            candidate = publication._build_candidate(
+                spark, campaign, {'run_id': publication._RUN, 'execution': binding, 'spark': profile},
+                prepared_gold=True)
     with supervisor._directory(scratch) as fd:
         supervisor._write_record(fd, 'candidate.json', candidate)
         supervisor._write_record(fd, 'application.json', {
@@ -395,7 +511,7 @@ def accepted_record(root, execution_id, evidence):
         return _accepted_record(root, execution_id, evidence)
     except manifest.ExecutionError:
         raise
-    except (OSError, KeyError, IndexError, TypeError, ValueError, supervisor.SupervisorError) as exc:
+    except (OSError, KeyError, IndexError, TypeError, ValueError, RuntimeError) as exc:
         raise manifest.ExecutionError(f'Invalid retained local execution evidence: {exc}') from exc
 
 
@@ -406,11 +522,13 @@ def _accepted_record(root, execution_id, evidence):
     candidate, candidate_sha = manifest.read_record(evidence / manifest.VERIFIED)
     application, _ = manifest.read_record(root / 'evidence' / 'workload' / 'application.json')
     manifest.validate(candidate, execution_id, accepted=False)
+    policy_id = manifest.REAL_POLICY if candidate['profile'] == manifest.REAL_PROFILE else manifest.LOCAL_POLICY
+    manifest.require(safety['policy'] == request['policy'] == policy_id, 'Local execution policy differs')
+    memory_max = _request_memory(request)
     manager, retained = (safety[key] for key in ('manager', 'slice'))
     group = safety['cgroup']
     invocation = manager['InvocationID']
-    manifest.require(safety['policy'] == request['policy'] == manifest.LOCAL_POLICY
-                     and safety['units_removed'] is True and request['root'] == str(root)
+    manifest.require(safety['units_removed'] is True and request['root'] == str(root)
                      and request['execution_id'] == execution_id and request['owner_id'] == execution_id
                      and manager['Transient'] == retained['Transient'] == 'yes'
                      and _INVOCATION.fullmatch(invocation) and _INVOCATION.fullmatch(retained['InvocationID'])
@@ -421,29 +539,74 @@ def _accepted_record(root, execution_id, evidence):
                      and candidate['dataset']['source_sha256'] == request['execution']['source_sha256']
                      and candidate['environment']['spark_profile_sha256'] == supervisor._digest(request['spark']),
                      'Local execution result differs from the managed request')
-    _verify_terminal(manager, safety['baseline'], safety['terminal'])
+    if policy_id == manifest.REAL_POLICY:
+        binding = request['execution']
+        historical = candidate['history']['identity']
+        manifest.require(safety['request_sha256'] == request_sha
+                         and candidate['dataset']['inventory_sha256'] == binding['inventory_sha256']
+                         and historical['sources'] == binding['sources']
+                         and historical['timezone_evidence'] ==
+                         contextual_identity.historical_zone_records(Path(binding['london'])),
+                         'Real source inventory or timezone binding differs')
+    _verify_terminal(manager, safety['baseline'], safety['terminal'], memory_max)
     elapsed, campaign_elapsed = (safety[key] for key in ('elapsed_ns', 'campaign_elapsed_ns'))
     manifest.require(type(elapsed) is type(campaign_elapsed) is int and 0 < elapsed <= campaign_elapsed
                      and elapsed < limits.OPERATION_STOP_SECONDS * _NS
                      and campaign_elapsed < limits.CAMPAIGN_STOP_SECONDS * _NS, 'Local execution deadline reached')
-    _verify_observations(safety)
+    _verify_observations(safety, memory_max)
     manifest.verify_retained(root, execution_id, candidate)
     metrics = policy.metric_records([], safety['terminal']['memory_peak'], elapsed)
     del metrics['sampled_process_rss']
     return dict(candidate, status='accepted', contract_version=manifest.LOCAL_VERSION, acceptance={
         'integrity': {'status': 'verified', 'candidate_sha256': candidate_sha},
-        'operational_safety': {'status': 'verified', 'policy': manifest.LOCAL_POLICY, 'proof_sha256': safety_sha},
+        'operational_safety': {'status': 'verified', 'policy': policy_id, 'proof_sha256': safety_sha},
         'metric_validity': metrics,
     })
+
+
+def _request_memory(request):
+    if request['policy'] == manifest.LOCAL_POLICY:
+        return policy.MEMORY_MAX
+    manifest.require(request['policy'] == manifest.REAL_POLICY
+                     and manifest._hash(request['execution']['approval_sha256']),
+                     'Missing approved real execution identity')
+    return _real_memory({'policy': request['policy'], 'memory_max_bytes': request['execution']['memory_max']})
+
+
+def worker_command(root, request_path, module, entry):
+    """Start an installed worker with only the service's invocation identity."""
+    source = workspace.PROJECT_ROOT / 'src'
+    installed = workspace.PROJECT_ROOT / '.venv/lib/python3.11/site-packages'
+    bootstrap = ('import sys; sys.path[:0] = sys.argv[1:3]; '
+                 f'from {module} import {entry}; {entry}(*sys.argv[3:])')
+    return ('/bin/sh', '-c', 'cd "$1" && shift && exec /usr/bin/env -i '
+            '"INVOCATION_ID=$INVOCATION_ID" "$@"', 'lakehouse', str(root / 'temp'),
+            f'HOME={Path.home()}', 'PATH=/usr/bin:/bin', 'LANG=C.UTF-8',
+            supervisor._interpreter(), '-I', '-B', '-S', '-c', bootstrap,
+            str(source), str(installed), str(request_path))
 
 
 def run(path):
     """Reserve, execute and publish once from a common TOML configuration."""
     started = time.monotonic_ns()
-    sources, jars = _inputs(path, load_execution_config(path))
+    data = load_execution_config(path)
+    kind = data['profile']
+    approval = None
+    if kind == 'real':
+        config_path = os.environ.get('TFM_REAL_CONFIG')
+        approval = os.environ.get('TFM_REAL_EXECUTION_SHA256')
+        manifest.require(config_path and Path(config_path).expanduser().resolve() == path.expanduser().resolve()
+                         and manifest._hash(approval), 'Real execution requires explicit authorization of this configuration')
+        data = load_execution_config(path, expected_sha256=approval)
+        manifest.require(data['profile'] == kind, 'Authorized configuration profile differs')
+    sources, jars = _inputs(path, data)
     manifest.require(os.geteuid() != 0, 'Local execution requires an unprivileged user')
-    execution_id = 'synthetic-' + uuid4().hex
-    campaign = workspace.reserve_campaign(execution_id, execution_id)
+    if kind == 'real':
+        sources['approval_sha256'] = approval
+        workspace._check_git_exclusion(Path(sources['sources']['raw_root']))
+        _verify_real_inputs(sources)
+    execution_id = kind + '-' + uuid4().hex
+    campaign = workspace.reserve_campaign(execution_id, execution_id, profile=kind)
     root = campaign.root
     evidence = supervisor.reserve_evidence(campaign, publication._RUN)
     with supervisor._directory(evidence) as fd:
@@ -451,26 +614,25 @@ def run(path):
             for name in ('gold', 'contextual-captures', 'contextual-capture-bindings',
                          'evidence/workload', 'ivy/jars'):
                 (root / name).mkdir(mode=0o700)
-            for name, (source, digest) in sources.items():
-                _copy_input(source, manifest.config_for(root).sources[name], digest,
-                            lambda file: supervisor._source(file)['sha256'])
+            if kind == 'synthetic':
+                for name, (source, digest) in sources.items():
+                    _copy_input(source, manifest.config_for(root).sources[name], digest,
+                                lambda file: supervisor._source(file)['sha256'])
             for name, (source, digest) in jars.items():
                 _copy_input(source, root / 'ivy' / 'jars' / name, digest, resource_spark._digest_jar)
-            request = {'policy': manifest.LOCAL_POLICY, 'root': str(root), 'execution_id': execution_id,
+            policy_id = manifest.REAL_POLICY if kind == 'real' else manifest.LOCAL_POLICY
+            binding = sources if kind == 'real' else publication.plan(
+                campaign, publication._RUN, prepared_gold=True,
+                bronze_min_partitions=data['spark'].get('bronze_min_partitions', 1))
+            request = {'policy': policy_id, 'root': str(root), 'execution_id': execution_id,
                        'owner_id': campaign.owner_id,
-                       'execution': publication.plan(campaign, publication._RUN, prepared_gold=True),
+                       'execution': binding,
                        'spark': resource_spark.spark_profile(root, 'workload')}
             supervisor._write_record(fd, _REQUEST, request)
-            source = workspace.PROJECT_ROOT / 'src'
-            installed = workspace.PROJECT_ROOT / '.venv/lib/python3.11/site-packages'
-            bootstrap = ('import sys; sys.path[:0] = sys.argv[1:3]; '
-                         'from tfm_lakehouse.local_execution import worker; worker(*sys.argv[3:])')
-            command = ('/bin/sh', '-c', 'cd "$1" && shift && exec /usr/bin/env -i '
-                       '"INVOCATION_ID=$INVOCATION_ID" "$@"', 'lakehouse', str(root / 'temp'),
-                       f'HOME={Path.home()}', 'PATH=/usr/bin:/bin', 'LANG=C.UTF-8',
-                       supervisor._interpreter(), '-I', '-B', '-S', '-c', bootstrap,
-                       str(source), str(installed), str(evidence / _REQUEST))
-            safety = _managed(root, command, started)
+            command = worker_command(root, evidence / _REQUEST, __name__, 'worker')
+            safety = _managed(root, command, started, policy_id=policy_id, memory_max=_request_memory(request))
+            if kind == 'real':
+                safety['request_sha256'] = supervisor._digest(request)
             candidate, _ = manifest.read_record(root / 'evidence' / 'workload' / 'candidate.json')
             supervisor._write_record(fd, manifest.VERIFIED, candidate)
             supervisor._write_record(fd, _SAFETY, safety)
@@ -485,5 +647,5 @@ def run(path):
                 supervisor._note(error, 'Could not retain local execution failure', secondary)
             raise
     publication._publish(evidence, accepted)
-    return {'execution_id': execution_id, 'owner_id': campaign.owner_id, 'policy': manifest.LOCAL_POLICY,
+    return {'execution_id': execution_id, 'owner_id': campaign.owner_id, 'policy': policy_id,
             'manifest': str(evidence / manifest.ACCEPTED), 'manifest_sha256': supervisor._digest(accepted)}

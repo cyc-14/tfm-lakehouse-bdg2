@@ -91,7 +91,7 @@ def enrich_synthetic_metadata(spark, config, silver_publication_id, workspace):
     return diagnostic, result
 
 
-def enrich_verified_metadata(electricity, metadata):
+def enrich_verified_metadata(electricity, metadata, *, resolve_status=_timezone):
     """Project metadata onto verified electrical occurrences with a left join."""
     selected = metadata.where(F.col("building_id").isin(*APPROVED_BUILDINGS))
     iqr._require(not selected.groupBy("building_id").count().where(F.col("count") > 1).limit(1).count(),
@@ -102,7 +102,7 @@ def enrich_verified_metadata(electricity, metadata):
     def source(name):
         return F.col(name) if name in metadata.columns else F.lit(None).cast("string")
     area = F.udf(_area, _AREA_TYPE)(source("sqm"))
-    zone = F.udf(_timezone, StringType())(source("timezone"))
+    zone = F.udf(resolve_status, StringType())(source("timezone"))
     context = selected.select(F.col("building_id").alias("__metadata_key"),
                               F.lit(True).alias("metadata_available"),
                               source("site_id").alias("metadata_site_id"),

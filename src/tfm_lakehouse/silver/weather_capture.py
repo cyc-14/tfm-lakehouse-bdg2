@@ -88,8 +88,8 @@ def _lock(namespace):
             raise failures[0]
 
 
-def _commit(spark, table, intent):
-    """Verify the only Delta commit while bounding individual log-line reads."""
+def physical_commit(table, intent):
+    """Read the exact Delta commit and schema without opening a Spark session."""
     log = table / "_delta_log" / "00000000000000000000.json"
     digest = hashlib.sha256()
     records = {}
@@ -118,14 +118,20 @@ def _commit(spark, table, intent):
                  and "inCommitTimestamp" not in features, "Unsupported Delta timestamp protocol")
     table_id = metadata.get("id")
     iqr._require(isinstance(table_id, str) and bool(table_id), "Capture table identity missing")
+    return ({"delta_table_id": table_id, "delta_version": 0,
+             "commit_timestamp_ms": info["timestamp"], "commit_sha256": digest.hexdigest()}, metadata)
+
+
+def _commit(spark, table, intent):
+    """Corroborate the physical commit through the Delta API."""
+    commit, _ = physical_commit(table, intent)
     delta = DeltaTable.forPath(spark, str(table))
     history = delta.history().select("version", "userMetadata").limit(2).collect()
     details = delta.detail().select("id").limit(2).collect()
     iqr._require(len(history) == 1 and history[0].version == 0 and
                  history[0].userMetadata == iqr._canonical(intent), "Capture Delta history differs")
-    iqr._require(len(details) == 1 and details[0].id == table_id, "Capture table ID differs")
-    return {"delta_table_id": table_id, "delta_version": 0,
-            "commit_timestamp_ms": info["timestamp"], "commit_sha256": digest.hexdigest()}
+    iqr._require(len(details) == 1 and details[0].id == commit['delta_table_id'], "Capture table ID differs")
+    return commit
 
 
 def _logical_frame(spark, physical, schema_json):

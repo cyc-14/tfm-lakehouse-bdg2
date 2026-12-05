@@ -100,6 +100,8 @@ def _excluded(path):
 
 
 def _verify_file(pin, root_fd, mount):
+    _require(not pin.relative_path.is_absolute() and '..' not in pin.relative_path.parts
+             and bool(pin.relative_path.parts), 'Invalid relative real input path')
     parent = os.dup(root_fd)
     try:
         for part in pin.relative_path.parts[:-1]:
@@ -124,6 +126,7 @@ def _verify_file(pin, root_fd, mount):
                 remaining -= len(block)
             after = os.fstat(handle.fileno())
             _require(not handle.read(1) and before.st_mtime_ns == after.st_mtime_ns
+                     and before.st_ctime_ns == after.st_ctime_ns and before.st_size == after.st_size
                      and os.path.samestat(before, os.stat(name, dir_fd=parent, follow_symlinks=False))
                      and digest.hexdigest() == pin.sha256, 'Real input fingerprint differs')
     finally:

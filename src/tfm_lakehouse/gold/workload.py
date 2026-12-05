@@ -138,8 +138,12 @@ def _verify_iqr_counts(periods, mount):
     raw = silver._read(path, mount=mount)
     _REQUIRE(boundary._sha(raw) == '66efeb5ce2cbe597a7b14f56dff555d1ac4878f5f67f4b66715e613f0509db6f',
              'Accepted IQR side counts differ')
+    verify_iqr_counts(periods, json.loads(raw)['classification_counts'])
+
+
+def verify_iqr_counts(periods, classifications):
     counts = {(row['building_id'], row['side']): row['count']
-              for row in json.loads(raw)['classification_counts']}
+              for row in classifications}
     rows = (periods.where("scope = 'building' AND granularity = 'study'")
             .select('building_id', 'lower_outliers', 'upper_outliers', 'eligible_without_outliers').limit(17).collect())
     for row in rows:
@@ -205,6 +209,33 @@ def _summaries(periods, profiles, observations, diagnostics):
     }
 
 
+def publish_products(spark, electrical, limits, buildings, weather, publish, complete, verify_iqr):
+    """Compute and reconcile all four products using the caller's publication paths."""
+    tables = {}
+    with publication._release_on_exit() as release:
+        positions = gold.electrical_positions(electrical, limits, buildings, gold.calendar(spark))
+        # Two products share the exact same classified grid within this session.
+        release.append(('Gold positions unpersist', positions.unpersist))
+        positions.persist(StorageLevel.DISK_ONLY)
+        tables['energy_periods'] = publish('energy_periods', gold.energy_periods(positions))
+        tables['energy_profiles'] = publish('energy_profiles', gold.energy_profiles(positions))
+        positions.unpersist(blocking=True)
+        reference = reconciliation.electrical_reference(electrical, limits)
+        release.append(('Gold reference unpersist', reference.unpersist))
+        reference.persist(StorageLevel.DISK_ONLY)
+        reconciliation.verify_electrical(tables['energy_periods'], tables['energy_profiles'], reference, buildings)
+        verify_iqr(tables['energy_periods'])
+        reference.unpersist(blocking=True)
+        for name in ('energy_periods', 'energy_profiles'):
+            complete(name)
+
+    tables['weather_observations'] = publish('weather_observations', gold.weather_observations(weather))
+    tables['weather_coverage'] = publish('weather_coverage', gold.weather_coverage(tables['weather_observations']))
+    reconciliation.verify_weather(tables['weather_observations'], tables['weather_coverage'], weather)
+    for name in ('weather_observations', 'weather_coverage'):
+        complete(name)
+
+
 def execute(spark, campaign, evidence_fd, configuration, prepared):
     """Run one Spark session with publication, exact re-reads and reconciliation."""
     from tfm_lakehouse.silver.real_silver_workload import _verify_grant
@@ -233,6 +264,7 @@ def execute(spark, campaign, evidence_fd, configuration, prepared):
         begin = monotonic()
         tables[name], identities[name] = _publish(spark, Path(grant['tables'][name]), frame, grant, digest)
         times[name] = monotonic() - begin
+        return tables[name]
 
     expected_counts = dict(zip(boundary.TABLES, (15918, 3376, 280704, 3200), strict=True))
 
@@ -243,28 +275,8 @@ def execute(spark, campaign, evidence_fd, configuration, prepared):
         identities[name]['status'] = 'reconciled'
         publication._exclusive_json(Path(grant['tables'][name]).parent / 'completed.json', identities[name])
 
-    with publication._release_on_exit() as release:
-        positions = gold.electrical_positions(electrical, limits, buildings, gold.calendar(spark))
-        # Two products share the exact same classified grid within this session.
-        release.append(('Gold positions unpersist', positions.unpersist))
-        positions.persist(StorageLevel.DISK_ONLY)
-        publish('energy_periods', gold.energy_periods(positions))
-        publish('energy_profiles', gold.energy_profiles(positions))
-        positions.unpersist(blocking=True)
-        reference = reconciliation.electrical_reference(electrical, limits)
-        release.append(('Gold reference unpersist', reference.unpersist))
-        reference.persist(StorageLevel.DISK_ONLY)
-        reconciliation.verify_electrical(tables['energy_periods'], tables['energy_profiles'], reference, buildings)
-        _verify_iqr_counts(tables['energy_periods'], mount)
-        reference.unpersist(blocking=True)
-        for name in ('energy_periods', 'energy_profiles'):
-            complete(name)
-
-    publish('weather_observations', gold.weather_observations(weather))
-    publish('weather_coverage', gold.weather_coverage(tables['weather_observations']))
-    reconciliation.verify_weather(tables['weather_observations'], tables['weather_coverage'], weather)
-    for name in ('weather_observations', 'weather_coverage'):
-        complete(name)
+    publish_products(spark, electrical, limits, buildings, weather, publish, complete,
+                     lambda periods: _verify_iqr_counts(periods, mount))
 
     summaries = _summaries(*(tables[name] for name in boundary.TABLES))
     boundary.verify_inputs(request, grant)

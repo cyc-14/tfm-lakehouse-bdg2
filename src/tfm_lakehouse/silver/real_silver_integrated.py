@@ -126,7 +126,7 @@ def _evidence_hash(path):
         return digest.hexdigest()
 
 
-def _persist(spark, folder, frame, intent, parent_frames=(), *, verify_capture=None):
+def _persist(spark, folder, frame, intent, parent_frames=(), *, verify_capture=None, expected_rows=None):
     """Reserve one commit, then read and check its exact historical version."""
     _REQUIRE(not any(folder.iterdir()), 'Reserved Silver product is not empty')
     intent = intent | {'logical_schema': frame.schema.jsonValue()}
@@ -144,6 +144,9 @@ def _persist(spark, folder, frame, intent, parent_frames=(), *, verify_capture=N
     for parent in parent_frames:
         weather_capture._same_multiset(physical.select(*parent.columns), parent)
     identity = _identity(folder, intent, commit)
+    if expected_rows is not None:
+        _REQUIRE(physical.count() == expected_rows, 'Reconciled product cardinality differs')
+        identity.update(output_rows=expected_rows, status='reconciled', schema=physical.schema.jsonValue())
     if verify_capture is not None:
         identity.update(verify_capture(physical))
     publication._exclusive_json(folder / 'completed.json', identity)
@@ -237,7 +240,7 @@ def execute_products(spark, campaign, evidence_fd, configuration, metadata, weat
 
 
 
-def _publish_iqr(spark, electrical, identity, paths, products, grant_sha, diagnostics):
+def _publish_iqr(spark, electrical, identity, paths, products, grant_sha, diagnostics, *, dependencies=None):
     with publication._release_on_exit() as release:
         summary = method.summarize_electricity_iqr(electrical)
         release.append(('IQR summary unpersist', summary.unpersist))
@@ -245,30 +248,36 @@ def _publish_iqr(spark, electrical, identity, paths, products, grant_sha, diagno
         records, sides = _verify_iqr(electrical, summary)
         intent = iqr._intent(identity, paths['iqr'].name, records)
         intent['grant_sha256'] = grant_sha
+        if dependencies is not None:
+            intent['dependencies'] = dependencies
         output = iqr._publication_frame(summary, intent)
         publication._exclusive_json(paths['iqr'] / 'intent.json', intent)
         target = paths['iqr'] / 'silver_iqr_limits'
         (output.write.format('delta').mode('errorifexists')
          .option('userMetadata', iqr._canonical(intent)).save(str(target)))
-        completed, _ = iqr._verify_output(spark, target, output, intent)
+        completed, actual = iqr._verify_output(spark, target, output, intent)
         products['iqr'] = {'publication_id': paths['iqr'].name,
                            'delta_table_id': completed['delta_table_id'], 'delta_version': completed['delta_version'],
                            'commit_sha256': completed['commit_sha256'], 'path': str(target),
                            'physical_tree_sha256': weather_tree_fingerprint(target)}
         publication._exclusive_json(paths['iqr'] / 'completed.json', completed)
         diagnostics('iqr-results', {'limits': records, 'classification_counts': sides})
+        return actual, sides
 
 
-def _publish_context(spark, electrical, metadata, paths, products, product_intent, diagnostics):
-    view = enrich_verified_metadata(electrical, metadata)
+def _publish_context(spark, electrical, metadata, paths, products, product_intent, diagnostics, *,
+                     resolve=None, expected_rows=None):
+    options = {} if resolve is None else {'resolve_status': lambda name: resolve(name)[0]}
+    view = enrich_verified_metadata(electrical, metadata, **options)
+    measured = contextual_capture.measure_timezones(view, **({} if resolve is None else {'resolve': resolve}))
     captured, products['context-capture'] = _persist(
-        spark, paths['context-capture'], contextual_capture.measure_timezones(view),
+        spark, paths['context-capture'], measured,
         product_intent('context-capture', enrichment=contextual_identity.ENRICHMENT_VERSION), (electrical,),
-        verify_capture=_timezone_evidence)
+        verify_capture=_timezone_evidence, expected_rows=expected_rows)
     context, products['contextual'] = _persist(
         spark, paths['contextual'], captured.select(*view.columns),
         product_intent('contextual', capture=products['context-capture'],
-                       enrichment=contextual_identity.ENRICHMENT_VERSION), (electrical,))
+                       enrichment=contextual_identity.ENRICHMENT_VERSION), (electrical,), expected_rows=expected_rows)
     columns = [column for column in context.columns if column.startswith('metadata_')]
     diagnostics('contextual-quality', _records(context.groupBy('building_id', *columns).count(), 16))
     return context
@@ -278,6 +287,12 @@ def _publish_weather(spark, electrical, context, weather_pin, paths, products,
                      product_intent, diagnostics, expected_rows):
     item, path, lineage = weather_pin
     weather = _read_exact(spark, item, path)
+    return publish_weather(spark, electrical, context, weather, item, lineage, paths,
+                           products, product_intent, diagnostics, expected_rows)
+
+
+def publish_weather(spark, electrical, context, weather, item, lineage, paths, products,
+                    product_intent, diagnostics, expected_rows, *, record_counts=False):
     bad = F.lit(False)
     for name, value in zip(_LINEAGE, lineage, strict=True):
         bad = bad | ~F.col(name).eqNullSafe(F.lit(value))
@@ -290,10 +305,12 @@ def _publish_weather(spark, electrical, context, weather_pin, paths, products,
         captured, products['weather-capture'] = _persist(
             spark, paths['weather-capture'], expected,
             product_intent('weather-capture', contextual=products['contextual'],
-                           association=weather_enrichment.ASSOCIATION_POLICY), (context,))
+                           association=weather_enrichment.ASSOCIATION_POLICY), (context,),
+            expected_rows=expected_rows if record_counts else None)
     weather_silver, products['weather'] = _persist(
         spark, paths['weather'], captured, product_intent(
-            'weather', contextual=products['contextual'], capture=products['weather-capture']), (context, electrical))
+            'weather', contextual=products['contextual'], capture=products['weather-capture']), (context, electrical),
+        expected_rows=expected_rows if record_counts else None)
     _REQUIRE(weather_silver.count() == expected_rows, 'Final electrical cardinality differs')
     reports = {
         'coverage': _records(weather_quality._coverage(weather_silver), 500),
@@ -303,6 +320,7 @@ def _publish_weather(spark, electrical, context, weather_pin, paths, products,
             weather_silver.groupBy('weather_association_status', 'weather_offset_seconds').count(), 10810),
     }
     diagnostics('weather-quality', reports)
+    return weather_silver
 
 def verify_products(fd, binding):
     record = supervisor._read_record(fd, 'integrated-silver.json')

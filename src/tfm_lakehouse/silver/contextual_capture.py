@@ -79,10 +79,10 @@ def create(spark, config, root, namespace_path, capture_id, owner_id, parent, vi
     return result
 
 
-def measure_timezones(view):
+def measure_timezones(view, *, resolve=identity._controlled_zone):
     """Attach the worker's exact timezone resource to contextual occurrences."""
     iqr._require(not set(_FIELDS).intersection(view.columns), 'Reserved capture field exists')
-    zone = F.udf(identity._controlled_zone, identity._ZONE_EVIDENCE)(F.col('metadata_timezone'))
+    zone = F.udf(resolve, identity._ZONE_EVIDENCE)(F.col('metadata_timezone'))
     z = view.withColumn('__h06_capture_zone', zone)
     return z.select(*[F.col('`' + c.replace('`', '``') + '`') for c in view.columns],
                         *[F.col('__h06_capture_zone.' + part).alias(name) for part, name in
