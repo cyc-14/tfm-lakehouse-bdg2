@@ -130,3 +130,34 @@ def test_full_synthetic_portfolio_and_threshold(tmp_path):
     assert not plt.get_fignums()
     with pytest.raises(FileExistsError):
         render(datasets, output)
+
+
+def test_annual_catalogue_declares_value_and_order_datasets():
+    from tfm_lakehouse.visualization.report import catalogue
+
+    extrema = {
+        "minimum": {"observed_kwh": "1", "mean_hourly_kwh": "1", "intensity_kwh_m2": "1"},
+        "maximum": {"observed_kwh": "2", "mean_hourly_kwh": "2", "intensity_kwh_m2": "2"},
+    }
+    summary = {
+        "daily_extrema": extrema, "monthly_extrema": extrema,
+        "profiles": {"hour": extrema}, "intensity_extrema": extrema,
+        "cohort": {"outlier_positions": 0, "excluded_kwh": "0"},
+        "daily_quality": {"complete": 1, "incomplete_below_reference": 0},
+        "weather": [{"variable": name, "paired_coverage": 1}
+                    for name in ("airTemperature", "precipDepth6HR")],
+        "weather_selection": [{"valid_pairs": 1}],
+    }
+    assert catalogue(summary)["energia_anual_edificios"]["datasets"] == ["building_year", "buildings"]
+
+    data = _synthetic_data()
+    figure = RENDERERS["energia_anual_edificios"](data)
+    try:
+        labels = [label.get_text() for label in figure.axes[0].get_yticklabels()]
+        expected = data["buildings"].sort_values("observed_kwh", ascending=False)
+        assert labels == [f"{row.building_id.split('_')[-1]} · {row.site_id}"
+                          for row in expected.itertuples()]
+        widths = [bar.get_width() for bar in figure.axes[0].patches if bar.get_width()]
+        assert sorted(widths) == sorted(data["building_year"]["observed_kwh"].tolist())
+    finally:
+        plt.close(figure)

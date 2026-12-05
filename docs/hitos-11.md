@@ -16,6 +16,12 @@ conserva 53 controles PASS, un FAIL documental y un NOT VERIFIED académico.
 Incluye el primer intento, sus dos defectos del procedimiento y el contraste
 corregido. Estos estados históricos se conservan.
 
+La reproducción histórica requiere la versión de la tabla de selección
+anterior a la corrección. El expediente suplementario
+`data/checks/analytical-validation/supplement-DGPLL69E/README.txt`
+identifica la copia recuperada, su SHA-256 y el procedimiento explícito.
+La tabla actual presenta cero diferencias de superficie con BDG2.
+
 La tabla de selección de [H04](hitos-4.md) usa ahora las superficies del
 CSV BDG2 fijado. Las tres siguen dentro del intervalo inclusivo de
 3.500–6.000 m² y mantienen la cohorte aprobada. La memoria debe sustituir

@@ -94,8 +94,10 @@ redondeados a dos decimales, concuerdan con esos conteos. Esta comprobación de
 la tabla no reproduce el cálculo original desde los ficheros fuente.
 
 La tabla 4 atribuye a los 16 seleccionados el tipo `Lodging/residential` y el
-subtipo `Dormitory`. Sus identificadores, superficies, emplazamientos y zonas
-horarias son:
+subtipo `Dormitory`. Los identificadores, emplazamientos y zonas horarias
+proceden de esa selección. Las superficies de la tabla proceden de los
+metadatos BDG2 verificados, con las tres diferencias respecto a la memoria
+indicadas anteriormente:
 
 | ID | Edificio BDG2 | Superficie (m²) | Emplazamiento | Zona horaria |
 | --- | --- | ---: | --- | --- |

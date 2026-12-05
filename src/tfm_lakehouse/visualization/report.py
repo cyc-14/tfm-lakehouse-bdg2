@@ -200,7 +200,7 @@ def catalogue(summary):
             "La escala común permite contrastar los perfiles de quince edificios. Wallace se muestra en su propia escala",
             "Las horas nominales conservan las etiquetas de origen y las zonas sin resolver"),
         "energia_anual_edificios": entries(
-            "Energía anual observada por edificio", ["building_year"], "Los 16 edificios en 2016 y 2017",
+            "Energía anual observada por edificio", ["building_year", "buildings"], "Los 16 edificios en 2016 y 2017",
             "kWh observados", "8.784 horas previstas por edificio en 2016 y 8.760 en 2017",
             "Los 32 periodos anuales superan la referencia de cobertura",
             "La comparación conserva los diferentes denominadores anuales y las ausencias"),

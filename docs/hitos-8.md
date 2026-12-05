@@ -138,6 +138,6 @@ por ocupación o uso exigirían evidencia adicional. Siguen pendientes la correc
 las etiquetas de zona horaria en trece edificios y la metodología para
 ajustes o correlaciones.
 
-H09 aborda integridad y recuperación entre capas. Para H11 queda
-disponible la tarea de obtener y contrastar el mes con mayor energía
-observada, su cobertura y el efecto de los atípicos en el mismo ámbito.
+La validación analítica independiente y las tareas internas se han
+realizado. Su ratificación académica conjunta está pendiente.
+[Resultado de la validación](hitos-11.md)
